@@ -16,9 +16,12 @@ import {
   Send,
   MonitorCheck,
   ClipboardCheck,
+  Undo2,
 } from 'lucide-react'
 import { api, Modal, Company } from './ui'
 import { ScopeButton, SearchStats } from './search-options'
+import { remainingJobs, reviewBatch } from './batch-review'
+import './batch-review.css'
 
 export function usePilot(state, setState, setSelected) {
   const [updating, setUpdating] = useState(false)
@@ -31,13 +34,37 @@ export function usePilot(state, setState, setSelected) {
     if (!info) return
     if (revision.current === null) revision.current = info.revision
     let ended = false,
+      snapshot = '',
       timer
     async function poll() {
       const stamp = turn.current
       try {
-        const next = await api('boss/status')
+        const {
+          jobs,
+          records,
+          full,
+          stale,
+          unchanged,
+          stamp: nextStamp,
+          ...next
+        } = await api(
+          'boss/status?since=' +
+            revision.current +
+            '&version=' +
+            encodeURIComponent(version || '') +
+            '&stamp=' +
+            snapshot,
+        )
         if (ended || stamp !== turn.current) return
-        if (next.revision !== revision.current) {
+        if (unchanged) {
+          setFault((old) => (old.startsWith('本机服务连接中断') ? '' : old))
+          return
+        }
+        if (stale) {
+          setFault('简历或服务已更新，请刷新网页。')
+          return
+        }
+        if (full) {
           const all = await api('state')
           if (ended || stamp !== turn.current) return
           if (version !== all.resume?.version) {
@@ -45,13 +72,28 @@ export function usePilot(state, setState, setSelected) {
             return
           }
           revision.current = all.pilot.revision
+          snapshot = ''
           setState((s) => ({ ...s, ...all }))
-          setSelected((old) =>
-            old.filter((id) => !all.records.some((r) => r.id === id && r.status !== 'failed')),
-          )
+          const done = new Set(all.records.filter((r) => r.status !== 'failed').map((r) => r.id))
+          setSelected((old) => old.filter((id) => !done.has(id)))
         } else {
-          setState((s) => ({ ...s, pilot: next }))
+          revision.current = next.revision
+          snapshot = nextStamp || ''
+          setState((s) => {
+            let merged = s.jobs
+            if (jobs?.length) {
+              const map = new Map(s.jobs.map((job) => [job.id, job]))
+              for (const job of jobs) map.set(job.id, job)
+              merged = [...map.values()]
+            }
+            return { ...s, jobs: merged, records: records || s.records, pilot: next }
+          })
+          if (records) {
+            const done = new Set(records.filter((r) => r.status !== 'failed').map((r) => r.id))
+            setSelected((old) => old.filter((id) => !done.has(id)))
+          }
         }
+        setFault((old) => (old.startsWith('本机服务连接中断') ? '' : old))
       } catch {
         if (!ended) setFault('本机服务连接中断，请检查投递记录后再继续。')
       } finally {
@@ -93,8 +135,6 @@ export function PilotBar({
   showRecords,
   onlyLive,
   setOnlyLive,
-  minimum,
-  setMinimum,
 }) {
   const { info: p, command, updating, fault, clear } = pilot
   if (!resume || !p) return null
@@ -229,9 +269,27 @@ export function PilotBar({
           )}
         </div>
       </div>
+      {p.recovery && !locked && !history && (
+        <div className="pilot-sub recovery">
+          <span>
+            上次搜索中断，已保存 {p.recovery.pages} 页，完成 {p.recovery.completed} /{' '}
+            {p.recovery.groups} 组
+          </span>
+          <button className="text" onClick={() => start('recover-search')} disabled={updating}>
+            <Play />
+            继续上次搜索
+          </button>
+          <button className="text" onClick={action('discard-search')} disabled={updating}>
+            放弃进度
+          </button>
+        </div>
+      )}
+      {p.checkpointError && (
+        <p className="notice warn">搜索进度暂时无法写入本机，关闭服务后可能无法续搜。</p>
+      )}
       {!history && <SearchStats info={p} />}
       {(watch > 0 ||
-        (!history && (p.searched || librarySize > 0)) ||
+        (!history && p.searched) ||
         p.operation === 'greet' ||
         p.operation === 'attach') && (
         <div className="pilot-sub">
@@ -248,22 +306,6 @@ export function PilotBar({
             ) : (
               <span>本机累计 {librarySize} 个 BOSS 岗位</span>
             ))}
-          {!history && (
-            <label>
-              最低匹配分
-              <select
-                aria-label="BOSS 最低匹配分"
-                value={minimum}
-                onChange={(e) => setMinimum(Number(e.target.value))}
-              >
-                {[0, 40, 60, 70, 80, 90].map((n) => (
-                  <option key={n} value={n}>
-                    {n ? n + ' 分' : '不限'}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           {watch > 0 && (
             <>
               <span>
@@ -285,16 +327,45 @@ export function PilotBar({
   )
 }
 
-export function BossConfirm({ jobs, resume, pilot, close, manual, checking = false }) {
+export function BossConfirm({
+  jobs,
+  resume,
+  pilot,
+  close,
+  manual,
+  checking = false,
+  records = [],
+}) {
   const { info, command, updating } = pilot
   const [watch, setWatch] = useState(true),
     [checked, setChecked] = useState(false),
     [current, setCurrent] = useState(false)
-  const [items, setItems] = useState(jobs),
+  const [selection] = useState(jobs)
+  const [edits, setEdits] = useState([]),
     [error, setError] = useState('')
+  const items = React.useMemo(() => remainingJobs(selection, edits), [selection, edits])
+  const review = React.useMemo(
+    () => (checking ? null : reviewBatch(items, records)),
+    [checking, items, records],
+  )
   const locked = info.running || info.phase === 'paused'
   const attachments = checking || watch
+  function remove(ids) {
+    if (updating || !ids.length) return
+    setEdits((prior) => [...prior, ids])
+    setCurrent(false)
+    setError('')
+  }
+  function undo() {
+    if (updating) return
+    setEdits((prior) => prior.slice(0, -1))
+    // Restoring jobs can expand the list beyond the previously authorized set.
+    setChecked(false)
+    setCurrent(false)
+    setError('')
+  }
   async function confirm() {
+    if (updating || locked || !items.length) return
     if (!info.loggedIn || !info.connected) return setError('请先返回列表，点击“扫码登录并搜岗”。')
     if (attachments && !checked) return setError('请先核对 BOSS 附件文件名和内容。')
     try {
@@ -332,8 +403,10 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
             <input
               type="checkbox"
               checked={watch}
+              disabled={updating}
               onChange={(e) => {
                 setWatch(e.target.checked)
+                setChecked(false)
                 setError('')
               }}
             />
@@ -344,7 +417,7 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
           <>
             <div className="attach">
               <FileText />
-              <strong>{resume.filename}</strong>
+              <strong title={resume.filename}>{resume.filename}</strong>
               <small>使用 BOSS 上的同名附件</small>
             </div>
             <p>
@@ -365,6 +438,7 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
                 <input
                   type="checkbox"
                   checked={current}
+                  disabled={updating}
                   onChange={(e) => setCurrent(e.target.checked)}
                 />
                 仅检查专用窗口当前打开的会话和附件选择框
@@ -372,10 +446,60 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
             )}
           </>
         )}
-        <h3>
-          本次选择 <small>{items.length} 个岗位</small>
-        </h3>
-        <div className="recipients">
+        <div className="review-heading">
+          <h3>
+            本次选择
+            <small aria-live="polite">
+              {items.length} 个岗位
+              {review?.companies > 0 && ' · ' + review.companies + ' 家公司'}
+              {review?.unknown > 0 && ' · ' + review.unknown + ' 个岗位公司名不明'}
+              {edits.length > 0 && ' · 已移除 ' + (selection.length - items.length) + ' 个'}
+            </small>
+          </h3>
+          {edits.length > 0 && (
+            <button
+              className="text"
+              disabled={updating}
+              onClick={undo}
+              title={'恢复上次移除的 ' + edits.at(-1).length + ' 个岗位'}
+            >
+              <Undo2 />
+              撤销上一步
+            </button>
+          )}
+        </div>
+        {!!(review?.repeatedCompanies || review?.recordedCompanies) && (
+          <div className="review-options" role="group" aria-label="按公司名称检查重复投递">
+            {review.repeatedCompanies > 0 && (
+              <div>
+                <span>{review.repeatedCompanies} 家公司有多个岗位</span>
+                <button
+                  disabled={updating}
+                  onClick={() => remove(review.lower)}
+                  title={'将移除 ' + review.lower.length + ' 个岗位，同分时保留列表中靠前的岗位'}
+                >
+                  每家公司保留最高分
+                </button>
+              </div>
+            )}
+            {review.recordedCompanies > 0 && (
+              <div>
+                <span>{review.recordedCompanies} 家同名公司已有记录</span>
+                <button
+                  disabled={updating}
+                  onClick={() => remove([...review.recorded])}
+                  title={'将移除这 ' + review.recorded.size + ' 个岗位，包含其他渠道的同名公司'}
+                >
+                  排除有记录的公司
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="recipients" role="group" aria-label="待确认岗位">
+          {!items.length && (
+            <p className="review-empty">已移除全部岗位，可撤销上一步或返回列表重新选择。</p>
+          )}
           {items.map((j) => (
             <div className="target-line" key={j.id}>
               <Company name={j.company} />
@@ -383,14 +507,17 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
                 <strong>{j.title}</strong>
                 <p>
                   {j.company} · {j.city}
+                  {review?.repeated.has(j.id) && <span className="review-tag">同公司多岗</span>}
+                  {review?.recorded.has(j.id) && <span className="review-tag prior">已有记录</span>}
                 </p>
               </div>
               {j.score != null && <b>{j.score} 分</b>}
               <button
                 className="icon"
                 title="移除"
-                disabled={items.length <= 1}
-                onClick={() => setItems(items.filter((i) => i.id !== j.id))}
+                aria-label={'移除 ' + j.company + ' ' + j.title}
+                disabled={updating || items.length <= 1}
+                onClick={() => remove([j.id])}
               >
                 <X />
               </button>
@@ -406,6 +533,7 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
             <input
               type="checkbox"
               checked={checked}
+              disabled={updating || !items.length}
               onChange={(e) => {
                 setChecked(e.target.checked)
                 setError('')
@@ -417,17 +545,21 @@ export function BossConfirm({ jobs, resume, pilot, close, manual, checking = fal
         {error && <p className="error">{error}</p>}
         <div className="modal-footer">
           {!checking ? (
-            <button className="text" onClick={() => manual(items)}>
+            <button
+              className="text"
+              disabled={updating || !items.length}
+              onClick={() => manual(items)}
+            >
               改用手动沟通
             </button>
           ) : (
-            <button className="secondary" onClick={close}>
+            <button className="secondary" disabled={updating} onClick={close}>
               取消
             </button>
           )}
           <button
             className="primary"
-            disabled={updating || locked || !info.loggedIn}
+            disabled={updating || locked || !info.loggedIn || !info.connected || !items.length}
             onClick={confirm}
           >
             {checking ? <Send /> : <MessageCircle />}

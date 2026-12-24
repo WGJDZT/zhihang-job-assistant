@@ -1,7 +1,7 @@
 import { createServer } from 'node:http'
 import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readResume, InputError, limit, assertInput } from './resume.mjs'
@@ -13,6 +13,7 @@ import { importBoss } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
 import { createBossLibrary } from './boss-library.mjs'
 import { expandKeywords } from './expand-keywords.mjs'
+import { createLaunchGuard } from './launch-service.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url)),
   dist = join(root, 'dist')
@@ -65,7 +66,8 @@ function makeResume(file) {
   const warning = /@(?:163|qq|126|gmail|hotmail|outlook)com\b/i.test(file.text)
     ? '简历中有邮箱域名可能漏写了英文句点，请检查原件，确认无误后再投递。'
     : ''
-  return { ...file, profile, warning, version: randomUUID() }
+  const fingerprint = createHash('sha256').update(file.data).digest('hex')
+  return { ...file, profile, warning, version: randomUUID(), fingerprint }
 }
 try {
   const cd = load(join(priv, 'resume.json'), load(join(priv, 'default.json'), null))
@@ -237,6 +239,10 @@ const pilot = new BossPilot({
   getRecord: (id) => records.find((r) => r.id === id),
   saveJobs: storeBossJobs,
   writeRecord: record,
+  checkpoint: {
+    read: () => load(join(priv, 'search-progress.json'), null),
+    write: (data) => save('search-progress.json', data),
+  },
 })
 
 async function readBody(req, max) {
@@ -249,10 +255,30 @@ async function readBody(req, max) {
   }
   return Buffer.concat(chunks)
 }
-async function api(req, path) {
+async function api(req, path, params) {
   assertInput(req.headers['x-zhihang'] === '1', '请从职航网页访问。')
   if (path === '/api/state' && req.method === 'GET') return state()
-  if (path === '/api/boss/status' && req.method === 'GET') return pilot.status()
+  if (path === '/api/boss/status' && req.method === 'GET') {
+    const status = pilot.status()
+    if (!params.has('since')) return status
+    const version = active?.version || ''
+    if (version !== params.get('version')) return { stale: true }
+    const delta = pilot.changesSince(Number(params.get('since')))
+    if (!delta) return { ...status, full: true }
+    // Avoid sending the entire set of matching IDs and redrawing the list
+    // on every idle heartbeat. Only the visible dashboard state is compared.
+    const stamp = createHash('sha256').update(JSON.stringify(status)).digest('hex')
+    if (status.revision === Number(params.get('since')) && params.get('stamp') === stamp)
+      return { unchanged: true }
+    status.stamp = stamp
+    if (delta.jobs.length)
+      status.jobs = rank(
+        delta.jobs.map((id) => catalog.get(id)),
+        active?.profile,
+      )
+    if (delta.records) status.records = records
+    return status
+  }
   assertInput(req.method === 'POST', '不支持的请求。')
   if (path === '/api/resume') {
     const filename = decodeURIComponent(req.headers['x-filename'] || '')
@@ -336,6 +362,15 @@ const mime = {
   '.json': 'application/json',
   '.jpg': 'image/jpeg',
 }
+const launchGuard = createLaunchGuard({
+  root,
+  priv,
+  busy: () =>
+    pilot.locked ||
+    pilot.window.open ||
+    inFlight.size > 0 ||
+    records.some((r) => r.status === 'pending'),
+})
 const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'no-referrer')
@@ -352,11 +387,12 @@ const server = createServer(async (req, res) => {
     res.end()
     return
   }
+  if (launchGuard(req, res, server)) return
   const url = new URL(req.url, 'http://' + host)
   try {
     if (url.pathname.startsWith('/api/')) {
       res.setHeader('Content-Type', 'application/json;charset=utf-8')
-      res.end(JSON.stringify(await api(req, url.pathname)))
+      res.end(JSON.stringify(await api(req, url.pathname, url.searchParams)))
       return
     }
     const path = resolve(
@@ -369,9 +405,8 @@ const server = createServer(async (req, res) => {
       return
     }
     // Logo artwork is optional. Clean installs display the company initials.
-    const content = url.pathname === '/companies/sources.json' && !existsSync(path)
-      ? '{}'
-      : await readFile(path)
+    const content =
+      url.pathname === '/companies/sources.json' && !existsSync(path) ? '{}' : await readFile(path)
     res.setHeader('Content-Type', mime[extname(path)])
     res.end(content)
   } catch (e) {

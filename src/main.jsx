@@ -29,7 +29,6 @@ import {
   Profile,
   Checkbox,
   Score,
-  History,
   Channel,
   Star,
   Tags,
@@ -41,6 +40,9 @@ import { Batch, Settings as MailSettings, emptyMail } from './apply'
 import { BossSearch, isBoss } from './boss'
 import { usePilot, PilotBar, BossConfirm } from './automation'
 import { useScope } from './search-options'
+import { History } from './history'
+import { JobFilters, getPrefs, persistPrefs } from './job-filters.jsx'
+import { monthlySalary, preferenceTest, standard } from './job-filters.js'
 import { preferred as prefer } from '../shared/search-plan.mjs'
 import './style.css'
 import './panels.css'
@@ -75,7 +77,11 @@ const byScore = (a, b) =>
   Number(isBoss(b)) - Number(isBoss(a)) ||
   Number(!!b.email) - Number(!!a.email) ||
   (b.publishedAt || '').localeCompare(a.publishedAt || '')
-const salary = (j) => parseFloat(j.salary) || 0
+const salaryMemo = new WeakMap()
+const salary = (job) => {
+  if (!salaryMemo.has(job)) salaryMemo.set(job, monthlySalary(job.salary))
+  return salaryMemo.get(job)
+}
 
 function App() {
   const [state, setState] = useState(null),
@@ -101,26 +107,37 @@ function App() {
   const pilot = usePilot(state, setState, setSelected)
   const scope = useScope(resume, city, query)
   const [onlyLive, setOnlyLive] = useState(true)
-  const [minimum, setMinimum] = useState(40)
+  const [prefs, setPrefs] = useState(getPrefs)
+  const [fresh, setFresh] = useState(false)
+  function changePrefs(value) {
+    changeFilter(setPrefs, persistPrefs(value))
+  }
   function toggleLive(v) {
     setSelected([])
+    setFresh(false)
     setOnlyLive(v)
     setAmount(15)
   }
   async function start(action) {
     try {
       if (
-        await pilot.command(action, {
-          city,
-          query: query.trim(),
-          ...scope.prefs,
-          keywords: scope.keywords,
-        })
+        await pilot.command(
+          action,
+          action === 'recover-search'
+            ? {}
+            : {
+                city,
+                query: query.trim(),
+                ...scope.prefs,
+                keywords: scope.keywords,
+              },
+        )
       ) {
         if (tab !== 0) setTab(0)
         setMode('boss')
         toggleLive(true)
         setQuery('')
+        if (action === 'recover-search') setCity(prefer)
       }
     } catch (e) {
       notice(e.message)
@@ -142,7 +159,12 @@ function App() {
         query: q,
       })
       if (seq.current !== number) return
-      setState((s) => ({ ...s, jobs: res.jobs }))
+      setState((s) => {
+        // A slow public search must not remove a newer BOSS page.
+        const live = new Map(s.jobs.filter(isBoss).map((j) => [j.id, j]))
+        for (const job of res.jobs) if (isBoss(job) && !live.has(job.id)) live.set(job.id, job)
+        return { ...s, jobs: [...live.values(), ...res.jobs.filter((j) => !isBoss(j))] }
+      })
       setStatus({
         ...res,
         time: new Date().toLocaleTimeString('zh-CN', {
@@ -179,6 +201,7 @@ function App() {
     }
   }, [])
   function reset() {
+    setFresh(false)
     setSelected([])
     setCity(prefer)
     setMode('')
@@ -243,20 +266,25 @@ function App() {
       .filter((c) => c && c !== '未注明' && c.length <= 8)
       .map((c) => [c, c]),
   ]
-  const sessionJobs = new Set(pilot.info?.ids || [])
+  const sessionJobs = new Set(
+    (fresh && mode === 'boss' ? pilot.info?.newIds : pilot.info?.ids) || [],
+  )
   const activeList = onlyLive && pilot.info?.searched && tab === 0
+  const fits = preferenceTest(prefs)
+  const localQuery = compact(query.trim())
+  const savedIds = new Set(pins)
   const pool = jobs.filter(
     (j) =>
       (!activeList || !isBoss(j) || sessionJobs.has(j.id)) &&
       (tab === 1
-        ? pins.includes(j.id)
-        : isBoss(j)
-          ? j.score >= minimum || (!activeList && (query.trim() || (j.addedAt && !j.fromSearch)))
-          : j.score >= 40 || query.trim() || j.addedAt) &&
+        ? savedIds.has(j.id)
+        : (j.score >= prefs.minimum ||
+            (!activeList && j.addedAt && !j.fromSearch && prefs.minimum === 40)) &&
+          fits(j, done(j))) &&
       (!city || city === prefer || j.city.includes(city)) &&
-      (!query.trim() ||
+      (!localQuery ||
         compact([j.title, j.company, j.city, ...j.matched, ...(j.tags || [])].join(' ')).includes(
-          compact(query.trim()),
+          localQuery,
         )),
   )
   const visible = pool
@@ -350,8 +378,6 @@ function App() {
       showRecords={() => go(2)}
       onlyLive={onlyLive}
       setOnlyLive={toggleLive}
-      minimum={minimum}
-      setMinimum={(n) => changeFilter(setMinimum, n)}
     />
   )
   function record(rec) {
@@ -496,7 +522,10 @@ function App() {
                         key={v}
                         className={mode === v ? 'selected' : ''}
                         aria-pressed={mode === v}
-                        onClick={() => changeFilter(setMode, v)}
+                        onClick={() => {
+                          setFresh(false)
+                          changeFilter(setMode, v)
+                        }}
                       >
                         {label}
                         <span>{v ? pool.filter((j) => channel(j) === v).length : pool.length}</span>
@@ -508,7 +537,7 @@ function App() {
                           ? '本次搜索 · 已去重'
                           : pilot.info.connected
                             ? '本机累计岗位'
-                            : '本机保存的岗位 · 扫码后可更新'}
+                            : '本机累计 ' + jobs.filter(isBoss).length + ' 个 · 扫码后可更新'}
                       </small>
                     ) : (
                       <button className="addboss" onClick={bossPanel}>
@@ -517,6 +546,18 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {tab === 0 && (
+                    <JobFilters
+                      prefs={prefs}
+                      change={changePrefs}
+                      mode={mode}
+                      fresh={fresh}
+                      setFresh={(v) => changeFilter(setFresh, v)}
+                      newCount={
+                        activeList && mode === 'boss' ? (pilot.info.newIds || []).length : null
+                      }
+                    />
+                  )}
                   <div className="grid tablehead">
                     <div>{selectBox()}</div>
                     <span>岗位信息</span>
@@ -617,6 +658,7 @@ function App() {
                         }
                         action={() => {
                           reset()
+                          if (!tab) changePrefs(standard)
                           toggleLive(false)
                         }}
                         button="清空筛选"
@@ -747,6 +789,7 @@ function App() {
       {['check', 'greet'].includes(modal?.type) && (
         <BossConfirm
           jobs={modal.jobs}
+          records={records}
           resume={resume}
           pilot={pilot}
           checking={modal.type === 'check'}

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { progressNames, canCheck } from './boss-status'
+import { progressNames } from './boss-status'
 import {
   Check,
   ChevronDown,
@@ -522,81 +522,5 @@ export function Detail({ job: j, record, close, apply, pinned, pin }) {
         </button>
       </div>
     </Modal>
-  )
-}
-export function History({ records, retry, back, checkResumes }) {
-  const pending = records.filter(canCheck)
-  return (
-    <>
-      <div className="sectionbar">
-        <h2>
-          投递记录 <small>{records.length}</small>
-        </h2>
-        {!!pending.length && (
-          <button className="secondary" onClick={() => checkResumes(pending)}>
-            检查同意并发附件（{pending.length}）
-          </button>
-        )}
-      </div>
-      <div className="panel">
-        {!records.length ? (
-          <Empty
-            title="还没有投递记录"
-            detail="邮件发送结果和你确认过的官网申请会保存在这里。"
-            action={back}
-            button="查看推荐岗位"
-            icon={Send}
-          />
-        ) : (
-          records.map((r) => (
-            <div key={r.id} className="history-line">
-              <Company name={r.company} />
-              <div>
-                <a href={r.url} rel="noreferrer" target="_blank">
-                  {r.title}
-                  <ExternalLink />
-                </a>
-                <p>
-                  {r.company} · {r.filename}
-                </p>
-                {r.note && (
-                  <small className={/failed|review/i.test(r.status) ? 'error' : ''}>{r.note}</small>
-                )}
-              </div>
-              <div className="history-time">
-                <span>{r.email || r.source || '官网申请'}</span>
-                <p>{new Date(r.at).toLocaleString('zh-CN', { hour12: false })}</p>
-              </div>
-              <span className={'status ' + r.status}>
-                {
-                  {
-                    ...progressNames,
-                    manual: '手动确认',
-                    pending: '发送中',
-                    sent: '邮件已发送',
-                    failed: '发送未确认',
-                  }[r.status]
-                }
-              </span>
-              {canCheck(r) && (
-                <button className="text" onClick={() => checkResumes([r])}>
-                  核对附件
-                </button>
-              )}
-              {r.status === 'failed' && (
-                <button className="text" onClick={() => retry(r)}>
-                  重试
-                </button>
-              )}
-            </div>
-          ))
-        )}
-      </div>
-      {records.length > 0 && (
-        <p className="fine">
-          邮件已发送表示发件服务器已接收邮件，招聘方是否收到或阅读请以实际回复为准。
-        </p>
-      )}
-    </>
   )
 }

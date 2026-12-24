@@ -1,0 +1,116 @@
+.job-limits,
+.jl-tags,
+.jl-field,
+.jl-check {
+  display: flex;
+  align-items: center;
+}
+.job-limits {
+  gap: 10px 20px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  padding: 11px 23px;
+  color: #4d617c;
+  border-bottom: 1px solid #e8eef7;
+}
+.jl-field,
+.jl-check {
+  gap: 7px;
+  white-space: nowrap;
+}
+.jl-check {
+  cursor: pointer;
+}
+.jl-field select,
+.job-limits .form select {
+  background: white;
+  border: 1px solid #dce4ee;
+  border-radius: 7px;
+  padding: 5px 7px;
+  outline-color: #92bafc;
+  color: #273e5d;
+}
+.jl-check input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+}
+.job-limits button.jl-more {
+  margin-left: auto;
+}
+.jl-more,
+.jl-reset {
+  gap: 5px;
+  color: #466288;
+}
+.jl-more.on {
+  color: var(--blue);
+}
+.jl-more svg,
+.jl-reset svg {
+  width: 15px;
+  height: 15px;
+}
+.job-limits .form select {
+  padding: 9px;
+}
+.job-limits .modal-body {
+  font-size: 14px;
+}
+.jl-tags {
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.jl-tags button {
+  color: #3063b5;
+  background: #eef5ff;
+  padding: 4px 9px;
+  border-radius: 7px;
+  max-width: 100%;
+  font-size: 12.5px;
+}
+.jl-tags span {
+  max-width: 75vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jl-tags svg {
+  width: 13px;
+  height: 13px;
+}
+.pilot-sub.recovery {
+  color: #94540b;
+}
+@media (max-width: 1050px) {
+  .job-limits {
+    gap: 9px 13px;
+    padding: 10px 14px;
+  }
+  .job-limits .jl-more {
+    margin-left: 0;
+  }
+}
+@media (max-width: 730px) {
+  .job-limits {
+    font-size: 12px;
+    gap: 10px 14px;
+    padding: 12px;
+  }
+  .jl-field {
+    flex: 1 1 25%;
+    align-items: stretch;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .jl-field select {
+    padding: 5px 3px;
+    min-width: 0;
+  }
+  .jl-check {
+    gap: 5px;
+  }
+  .job-limits button.jl-more {
+    margin-left: 0;
+  }
+}

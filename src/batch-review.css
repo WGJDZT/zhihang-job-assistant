@@ -1,0 +1,114 @@
+.review-heading,
+.review-heading h3,
+.review-options > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.review-heading {
+  margin-top: 16px;
+}
+.confirm-boss .notice.top {
+  height: auto;
+  flex-wrap: nowrap;
+}
+.confirm-boss .attach strong {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.review-heading h3 {
+  justify-content: flex-start;
+}
+.review-heading small {
+  font-size: 13px;
+  color: #586c84;
+  font-variant-numeric: tabular-nums;
+}
+.review-heading .text {
+  font-size: 13px;
+  padding-block: 4px;
+}
+.review-options {
+  margin-top: 10px;
+  border-radius: 10px;
+  background: #f2f9fa;
+  border: 1px solid #d6eaeb;
+  padding: 9px 12px;
+  color: #305765;
+  font-size: 13px;
+}
+.review-options > div + div {
+  border-top: 1px solid #dcecee;
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.review-options button {
+  padding: 5px 10px;
+  background: #fff;
+  color: #007771;
+  border: 1px solid #b0dcd7;
+  border-radius: 7px;
+  font-weight: 500;
+}
+.review-options button:not(:disabled):hover {
+  color: #00645e;
+  background: #def5f1;
+}
+.review-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #00776f;
+  background: #e1f6f1;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.review-tag.prior {
+  color: #985511;
+  background: #fff1dc;
+}
+.confirm-boss .recipients .target-line {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
+}
+.confirm-boss .recipients .target-line > b {
+  white-space: nowrap;
+}
+.confirm-boss .recipients .review-empty {
+  margin: 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+}
+@media (max-width: 530px) {
+  .confirm-boss .notice.top,
+  .confirm-boss .attach + p {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .review-heading small,
+  .review-heading .text,
+  .review-options {
+    font-size: 12px;
+  }
+  .review-options > div {
+    gap: 6px;
+  }
+  .review-options {
+    padding: 9px;
+  }
+  .review-options button {
+    padding: 6px 8px;
+  }
+  .confirm-boss .attach {
+    flex-wrap: wrap;
+  }
+  .confirm-boss .attach strong {
+    min-width: 0;
+    max-width: calc(100% - 30px);
+  }
+}

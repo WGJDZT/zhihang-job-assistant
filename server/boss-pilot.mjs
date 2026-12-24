@@ -3,6 +3,7 @@ import { assertInput, InputError } from './resume.mjs'
 import { bossSearchUrl } from './boss.mjs'
 import { expandKeywords } from './expand-keywords.mjs'
 import { defaults, moreCities, preferred, searchPlan } from '../shared/search-plan.mjs'
+import { readProgress, toProgress } from './search-progress.mjs'
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const watchInterval = 10 * 60000
@@ -13,13 +14,26 @@ const liveJob = (j) =>
   j.url === 'https://www.zhipin.com/job_detail/' + j.id.slice(5) + '.html'
 
 export class BossPilot {
-  constructor({ window = new BossWindow(), getResume, lookup, saveJobs, getRecord, writeRecord }) {
+  constructor({
+    window = new BossWindow(),
+    getResume,
+    lookup,
+    saveJobs,
+    getRecord,
+    writeRecord,
+    checkpoint,
+  }) {
     Object.assign(this, { window, getResume, lookup, saveJobs, getRecord, writeRecord })
     this.phase = 'offline'
     this.note = '在本机独立窗口扫码，登录后会按简历搜索职位。'
     this.reason = ''
     this.revision = 0
+    this.changes = []
     this.results = new Set()
+    this.newIds = new Set()
+    this.checkpoint = checkpoint
+    this.saved = readProgress(checkpoint, getResume())?.stats || null
+    this.checkpointError = false
     this.searched = false
     this.searchStats = null
     this.loggedIn = false
@@ -61,6 +75,12 @@ export class BossPilot {
       total: t?.items.length || 0,
       activeId: t?.items[t.cursor]?.id || '',
       ids: [...this.results],
+      newIds: [...this.newIds],
+      recovery:
+        !this.task && this.saved
+          ? { completed: this.saved.completed, groups: this.saved.groups, pages: this.saved.pages }
+          : null,
+      checkpointError: this.checkpointError,
       searched: this.searched,
       searchStats: this.searchStats && { ...this.searchStats },
       watchIds: [...this.watch.keys()],
@@ -68,12 +88,43 @@ export class BossPilot {
       locked: this.locked,
     }
   }
+  changed(ids, records = false) {
+    this.changes.push({ revision: ++this.revision, ids, records })
+    if (this.changes.length > 64) this.changes.shift()
+  }
+  changesSince(since) {
+    if (
+      !Number.isInteger(since) ||
+      since < this.revision - this.changes.length ||
+      since > this.revision
+    )
+      return null
+    const rows = this.changes.slice(since - (this.revision - this.changes.length))
+    return {
+      jobs: [...new Set(rows.flatMap((entry) => entry.ids))],
+      records: rows.some((entry) => entry.records),
+    }
+  }
+  saveProgress(task) {
+    if (!this.checkpoint) return
+    const data = task ? toProgress(this, task) : null
+    if (!data && !this.saved && !this.checkpointError) return
+    try {
+      this.checkpoint.write(data)
+      this.saved = data?.stats || null
+      this.checkpointError = false
+    } catch {
+      this.checkpointError = true
+    }
+  }
   resetWatch() {
     this.watch.clear()
     this.nextCheck = 0
   }
   clearResults() {
+    this.saveProgress(null)
     this.results.clear()
+    this.newIds.clear()
     this.searched = false
     this.searchStats = null
   }
@@ -110,7 +161,10 @@ export class BossPilot {
       return this.status()
     }
     if (action === 'pause' || action === 'stop') {
-      if (action === 'stop') this.resetWatch()
+      if (action === 'stop') {
+        this.resetWatch()
+        if (this.task?.operation === 'search') this.saveProgress(null)
+      }
       if (this.running) {
         this.stop = action
         this.setPhase('stopping', action === 'stop' ? '正在停止任务…' : '正在暂停…')
@@ -134,6 +188,7 @@ export class BossPilot {
     }
     assertInput(!this.running, '当前操作仍在进行。')
     if (action === 'disconnect') {
+      if (this.task?.operation === 'search') this.saveProgress(null)
       this.task = null
       this.resetWatch()
       this.loggedIn = false
@@ -149,6 +204,20 @@ export class BossPilot {
       return this.status()
     }
     assertInput(!this.task, '请先继续或结束已暂停的操作。')
+    if (action === 'discard-search') {
+      this.saveProgress(null)
+      return this.status()
+    }
+    if (action === 'recover-search') {
+      const data = readProgress(this.checkpoint, resume)
+      assertInput(this.saved && data, '没有与当前简历相符的搜索进度，请重新搜岗。')
+      this.results = new Set(data.ids.filter((id) => this.lookup(id)))
+      this.newIds = new Set(data.newIds.filter((id) => this.results.has(id)))
+      this.searched = true
+      this.searchStats = data.stats
+      this.start('search', data.items, { allowLogin: true, cursor: data.cursor })
+      return this.status()
+    }
     if (action === 'connect' || action === 'search' || action === 'sync') {
       const city = input.city ?? preferred
       assertInput(
@@ -252,7 +321,7 @@ export class BossPilot {
   }
   write(job, status, note) {
     this.writeRecord(job, status, note)
-    this.revision++
+    this.changed([], true)
   }
   async searchGroup(item) {
     const stats = this.searchStats
@@ -296,6 +365,7 @@ export class BossPilot {
       const incoming = replay ? list.filter((j) => !saved.has(j.id)) : list
       if (!replay || incoming.length) {
         let counts
+        const fresh = incoming.filter((j) => !this.results.has(j.id) && !this.lookup?.(j.id))
         if (incoming.length) {
           try {
             counts = this.saveJobs(incoming.map((job) => ({ ...job, fromSearch: true })))
@@ -304,6 +374,7 @@ export class BossPilot {
           }
         }
         if (!replay) stats.pages++
+        for (const job of fresh) this.newIds.add(job.id)
         const added =
           counts?.added ??
           new Set(incoming.filter((j) => !this.results.has(j.id)).map((j) => j.id)).size
@@ -315,7 +386,8 @@ export class BossPilot {
         }
         savedPages[page - 1] = saved
         this.searched = true
-        this.revision++
+        this.changed(incoming.map((j) => j.id))
+        this.saveProgress(this.task)
       }
       if (!list.length || item.sync) break
     }
@@ -377,6 +449,7 @@ export class BossPilot {
         await this.process(t, t.items[t.cursor])
         t.committed = false
         t.cursor++
+        if (t.operation === 'search') this.saveProgress(t)
       }
       const message =
         t.operation === 'search'
@@ -437,6 +510,7 @@ export class BossPilot {
     } finally {
       this.running = false
       if (this.stop === 'stop') {
+        if (t.operation === 'search') this.saveProgress(null)
         this.task = null
         this.resetWatch()
         this.setPhase(this.window.open ? 'idle' : 'offline', '已停止任务及自动检查。')

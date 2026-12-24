@@ -58,3 +58,6 @@ history.json
 listings.json
 bookmarks.json
 boss.json
+search-progress.json
+.launcher-key
+*.csv
