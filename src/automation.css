@@ -1,0 +1,337 @@
+.pilot {
+  margin-top: 18px;
+  border: 1px solid #cbe4eb;
+  border-radius: 14px;
+  padding: 14px 20px;
+  background: linear-gradient(100deg, #f1fcfb, #fff 65%);
+  box-shadow: 0 2px 8px #1c476504;
+}
+.pilot.initial {
+  margin-top: 16px;
+}
+.pilot + .sectionbar {
+  margin-top: 22px;
+}
+.pilot-line,
+.pilot-actions,
+.pilot-title,
+.pilot-sub,
+.pilot-sub label,
+.confirm-boss .checkline {
+  display: flex;
+  align-items: center;
+}
+.pilot-line {
+  gap: 14px;
+}
+.pilot-mark {
+  display: grid;
+  place-items: center;
+  color: #009e98;
+  width: 41px;
+  height: 41px;
+  border-radius: 12px;
+  background: #d7f5f1;
+  flex: none;
+}
+.pilot-mark svg {
+  width: 23px;
+  height: 23px;
+}
+.pilot-body {
+  flex: 1;
+  min-width: 0;
+}
+.pilot-title {
+  gap: 10px;
+}
+.pilot-title strong {
+  font-size: 15px;
+}
+.pilot-title span {
+  font-size: 11.5px;
+  color: #008479;
+  padding: 2px 8px;
+  line-height: 1.45;
+  border-radius: 7px;
+  background: #e2f6f2;
+}
+.initial .pilot-title span {
+  background: #e8eef6;
+  color: #62718a;
+}
+.pilot-body p {
+  font-size: 13px;
+  color: #62748b;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.pilot-progress {
+  background: #dce9f1;
+  border-radius: 6px;
+  width: min(100%, 410px);
+  height: 4px;
+  margin-top: 8px;
+  overflow: hidden;
+}
+.pilot-progress i {
+  display: block;
+  background: #11aea7;
+  height: 100%;
+  transition: width 0.24s;
+}
+.pilot-actions {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pilot-actions button {
+  font-size: 13px;
+  gap: 6px;
+}
+.pilot-actions .primary,
+.pilot-actions .secondary {
+  height: 37px;
+  padding: 0 15px;
+  border-radius: 9px;
+}
+.pilot-actions .start-boss,
+.pilot-actions .start-boss:hover:not(:disabled) {
+  background: #008b85;
+  color: #fff;
+  box-shadow: 0 3px 8px #008b851f;
+}
+.pilot-actions .start-boss:hover:not(:disabled) {
+  background: #007b77;
+}
+.pilot-actions button svg {
+  width: 16px;
+  height: 16px;
+}
+.pilot-actions .focus-boss {
+  color: #4b6580;
+  margin-right: 5px;
+}
+.pilot-sub {
+  border-top: 1px solid #dfedf0;
+  margin-top: 11px;
+  padding-top: 11px;
+  gap: 10px 19px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: #496079;
+}
+.pilot-sub label {
+  gap: 8px;
+  cursor: pointer;
+}
+.pilot-sub select {
+  border: 1px solid #d6e3ec;
+  background: white;
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+.pilot.attention,
+.pilot:has(.pilot-progress) {
+  position: sticky;
+  top: 5px;
+  z-index: 4;
+  box-shadow: 0 5px 15px #1a365614;
+}
+.pilot-sub button:last-child {
+  margin-left: auto;
+}
+.pilot.attention {
+  border-color: #f2d5a8;
+  background: linear-gradient(100deg, #fff8eb, white);
+}
+.attention .pilot-mark,
+.attention .pilot-title span {
+  background: #ffefd1;
+  color: #aa590b;
+}
+.attention .pilot-body p {
+  color: #97500f;
+}
+.attention .pilot-sub {
+  border-color: #f2e7d8;
+}
+.confirm-boss .checkline {
+  margin: 16px 0;
+  gap: 9px;
+  cursor: pointer;
+  color: #2b405b;
+  font-weight: 500;
+}
+.confirm-boss .attach {
+  margin: 14px 0 7px;
+}
+.confirm-boss .attach + p {
+  font-size: 13px;
+  color: #697c93;
+}
+.confirm-boss .recipients {
+  border: 1px solid #e5ebf3;
+  border-radius: 11px;
+  margin: 10px 0;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.recipients .target-line {
+  padding: 12px 15px;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.recipients .target-line + .target-line {
+  border-top: 1px solid #ecf0f7;
+}
+.recipients .target-line p {
+  margin-top: 3px;
+  font-size: 13px;
+  color: #71849c;
+}
+.recipients .target-line > div {
+  min-width: 0;
+  flex: 1;
+}
+.recipients .target-line .company {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  font-size: 12px;
+}
+.recipients .target-line .company img {
+  width: 29px;
+  height: 29px;
+}
+.recipients .target-line > b {
+  font-size: 14px;
+  color: var(--blue);
+}
+.recipients .target-line .icon {
+  width: 26px;
+}
+.confirm-boss p.error {
+  color: #c55534;
+}
+.status.greeted,
+.status.waiting,
+.status.existing,
+.status.opening,
+.status.sendingResume {
+  background: #eaf3ff;
+  color: #3465c5;
+}
+.status.review,
+.status.resumeReview {
+  background: #fff3dc;
+  color: #a55412;
+}
+.status.closed {
+  background: #f0f3f6;
+  color: #697991;
+}
+.history-line > div small {
+  display: block;
+  margin-top: 5px;
+}
+.history-line .status {
+  flex: none;
+}
+@media (max-width: 960px) {
+  .pilot-line {
+    flex-wrap: wrap;
+  }
+  .pilot:not(.initial) .pilot-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .pilot-sub button:last-child {
+    margin-left: 0;
+  }
+}
+@media (max-width: 730px) {
+  .pilot {
+    margin-top: 13px;
+    padding: 13px 12px;
+  }
+  .pilot-line {
+    gap: 10px;
+  }
+  .pilot-mark {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+  }
+  .pilot-body p {
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .pilot-title {
+    gap: 7px;
+  }
+  .pilot-title strong {
+    font-size: 14px;
+  }
+  .pilot.initial .pilot-line {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 8px;
+  }
+  .pilot.initial .pilot-mark {
+    display: none;
+  }
+  .pilot.initial .pilot-body p {
+    max-height: 37px;
+    overflow: hidden;
+  }
+  .pilot-actions {
+    gap: 7px;
+  }
+  .pilot-actions button,
+  .pilot-sub {
+    font-size: 12px;
+  }
+  .pilot-actions .secondary,
+  .pilot-actions .primary {
+    padding: 0 9px;
+    height: 35px;
+    gap: 4px;
+  }
+  .pilot-actions button svg {
+    width: 14px;
+    height: 14px;
+  }
+  .pilot-actions .icon {
+    width: 25px;
+  }
+  .pilot.initial .start-boss svg {
+    display: none;
+  }
+  .pilot-sub {
+    gap: 8px 12px;
+  }
+  .pilot + .sectionbar {
+    margin-top: 15px;
+  }
+  .recipients .target-line {
+    gap: 8px;
+    padding: 10px;
+  }
+  .recipients .target-line .company {
+    display: none;
+  }
+  .recipients .target-line strong {
+    font-size: 13px;
+  }
+  .recipients .target-line p,
+  .recipients .target-line > b {
+    font-size: 12px;
+  }
+  .confirm-boss .checkline {
+    font-size: 13px;
+  }
+  .history-line > div:nth-child(2) {
+    margin-right: 0;
+  }
+}

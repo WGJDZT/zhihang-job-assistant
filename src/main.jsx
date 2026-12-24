@@ -1,0 +1,777 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  BriefcaseBusiness,
+  Bookmark,
+  History as Past,
+  Settings,
+  ChevronDown,
+  MapPin,
+  ArrowDownWideNarrow,
+  RefreshCw,
+  Search,
+  Send,
+  ChevronRight,
+  FileText,
+  ShieldCheck,
+  Upload,
+  Info,
+  LoaderCircle,
+  ArrowUpRight,
+  Plus,
+} from 'lucide-react'
+import {
+  api,
+  Modal,
+  Picker,
+  Banner,
+  Import,
+  Profile,
+  Checkbox,
+  Score,
+  History,
+  Channel,
+  Star,
+  Tags,
+  Company,
+  Detail,
+  Empty,
+} from './ui'
+import { Batch, Settings as MailSettings, emptyMail } from './apply'
+import { BossSearch, isBoss } from './boss'
+import { usePilot, PilotBar, BossConfirm } from './automation'
+import { useScope } from './search-options'
+import { preferred as prefer } from '../shared/search-plan.mjs'
+import './style.css'
+import './panels.css'
+import './automation.css'
+import './search-options.css'
+
+const sections = [
+  ['岗位推荐', BriefcaseBusiness],
+  ['我的收藏', Bookmark],
+  ['投递记录', Past],
+]
+const cityNames =
+  '广州 深圳 北京 上海 杭州 成都 武汉 佛山 东莞 珠海 南京 苏州 西安 长沙 重庆 天津 厦门 郑州 合肥 青岛 济南 大连 福州 南昌 宁波 无锡 昆明 南宁 远程'.split(
+    ' ',
+  )
+const modes = [
+  ['boss', 'BOSS 直聘'],
+  ['mail', '邮箱直投'],
+  ['web', '官网申请'],
+  ['', '全部岗位'],
+]
+const channel = (j) => (isBoss(j) ? 'boss' : j.email ? 'mail' : 'web')
+const preferredChannel = (jobs) => (jobs.some((j) => isBoss(j) && j.score >= 50) ? 'boss' : '')
+const sorts = [
+  ['match', '匹配度优先'],
+  ['salary', '薪资优先'],
+  ['date', '最新发布'],
+]
+const compact = (s) => s.replace(/\s/g, '').toLowerCase()
+const byScore = (a, b) =>
+  b.score - a.score ||
+  Number(isBoss(b)) - Number(isBoss(a)) ||
+  Number(!!b.email) - Number(!!a.email) ||
+  (b.publishedAt || '').localeCompare(a.publishedAt || '')
+const salary = (j) => parseFloat(j.salary) || 0
+
+function App() {
+  const [state, setState] = useState(null),
+    [problem, setProblem] = useState('')
+  const [tab, setTab] = useState(0),
+    [modal, setModal] = useState(null),
+    [settings, setSettings] = useState(false),
+    [mail, setMail] = useState(emptyMail)
+  const [selected, setSelected] = useState([]),
+    [busy, setBusy] = useState(false),
+    [msg, setMsg] = useState('')
+  const [city, setCity] = useState(prefer),
+    [mode, setMode] = useState(''),
+    [sort, setSort] = useState('match'),
+    [query, setQuery] = useState('')
+  const [status, setStatus] = useState(null),
+    [amount, setAmount] = useState(15)
+  const seq = useRef(0),
+    timer = useRef(),
+    ready = useRef(false)
+  const resume = state?.resume,
+    p = resume?.profile
+  const pilot = usePilot(state, setState, setSelected)
+  const scope = useScope(resume, city, query)
+  const [onlyLive, setOnlyLive] = useState(true)
+  const [minimum, setMinimum] = useState(40)
+  function toggleLive(v) {
+    setSelected([])
+    setOnlyLive(v)
+    setAmount(15)
+  }
+  async function start(action) {
+    try {
+      if (
+        await pilot.command(action, {
+          city,
+          query: query.trim(),
+          ...scope.prefs,
+          keywords: scope.keywords,
+        })
+      ) {
+        if (tab !== 0) setTab(0)
+        setMode('boss')
+        toggleLive(true)
+        setQuery('')
+      }
+    } catch (e) {
+      notice(e.message)
+    }
+  }
+  function notice(text) {
+    clearTimeout(timer.current)
+    setMsg(text)
+    timer.current = setTimeout(() => setMsg(''), 3900)
+  }
+  async function search(r = resume, location = city, q = '', announce = false) {
+    if (!r) return
+    const number = ++seq.current
+    setBusy(true)
+    try {
+      const res = await api('search', {
+        version: r.version,
+        city: location === '远程' ? '' : location,
+        query: q,
+      })
+      if (seq.current !== number) return
+      setState((s) => ({ ...s, jobs: res.jobs }))
+      setStatus({
+        ...res,
+        time: new Date().toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        }),
+        keys: q ? [q] : r.profile.keywords,
+      })
+      if (res.noKeywords) notice('未能识别求职方向，请输入职位后按回车联网搜索。')
+      else if (announce) notice(res.updated ? '已更新岗位匹配结果' : '暂无新增结果，保留本地岗位。')
+      else if (res.sources.every((s) => s.error)) notice('部分渠道暂时无法连接，已保留本地岗位。')
+    } catch (e) {
+      if (seq.current === number) notice(e.message)
+    } finally {
+      if (seq.current === number) setBusy(false)
+    }
+  }
+  async function init() {
+    setProblem('')
+    try {
+      const s = await api('state')
+      setState(s)
+      setMode(preferredChannel(s.jobs))
+      if (s.resume) search(s.resume, prefer)
+    } catch {
+      setProblem('无法连接本地服务，请重新打开启动程序。')
+    }
+  }
+  useEffect(() => {
+    if (!ready.current) {
+      ready.current = true
+      init()
+    }
+  }, [])
+  function reset() {
+    setSelected([])
+    setCity(prefer)
+    setMode('')
+    setQuery('')
+    setAmount(15)
+    setSort('match')
+  }
+  function go(i) {
+    setTab(i)
+    reset()
+    if (!i) setMode(preferredChannel(state.jobs))
+    window.scrollTo(0, 0)
+  }
+  const close = () => setModal(null)
+  const upload = () => setModal({ type: 'upload' })
+  const account = () => (resume ? setModal({ type: 'profile' }) : upload())
+  async function changeResume(f) {
+    const s = f ? await api('resume', f) : await api('resume/remove', { version: resume.version })
+    ++seq.current
+    setBusy(false)
+    setStatus(null)
+    setState(s)
+    close()
+    go(0)
+    setMail(emptyMail)
+    if (f) {
+      setMode(preferredChannel(s.jobs))
+      notice('简历解析成功，正在匹配岗位')
+      search(s.resume, prefer)
+      if (s.pilot?.loggedIn) {
+        setMode('boss')
+        toggleLive(true)
+        pilot
+          .command('search', { version: s.resume.version, city: prefer, ...scope.prefs })
+          .catch((e) => notice(e.message))
+      }
+    } else notice('已移除简历')
+  }
+  if (!state)
+    return (
+      <div className="loading">
+        <img alt="" src="/mark.svg" />
+        {problem ? (
+          <>
+            <p>{problem}</p>
+            <button className="secondary" onClick={init}>
+              重新连接
+            </button>
+          </>
+        ) : (
+          <p>正在载入职航…</p>
+        )}
+      </div>
+    )
+  const { jobs, records, pins } = state
+  const byId = Object.fromEntries(records.map((r) => [r.id, r]))
+  const done = (j) => byId[j.id] && byId[j.id].status !== 'failed'
+  const cities = [
+    [prefer, prefer],
+    ['', '全部城市'],
+    ...[...new Set([p?.city, ...cityNames, ...jobs.flatMap((j) => j.city.split(/\s*[/、]\s*/))])]
+      .filter((c) => c && c !== '未注明' && c.length <= 8)
+      .map((c) => [c, c]),
+  ]
+  const sessionJobs = new Set(pilot.info?.ids || [])
+  const activeList = onlyLive && pilot.info?.searched && tab === 0
+  const pool = jobs.filter(
+    (j) =>
+      (!activeList || !isBoss(j) || sessionJobs.has(j.id)) &&
+      (tab === 1
+        ? pins.includes(j.id)
+        : isBoss(j)
+          ? j.score >= minimum || (!activeList && (query.trim() || (j.addedAt && !j.fromSearch)))
+          : j.score >= 40 || query.trim() || j.addedAt) &&
+      (!city || city === prefer || j.city.includes(city)) &&
+      (!query.trim() ||
+        compact([j.title, j.company, j.city, ...j.matched, ...(j.tags || [])].join(' ')).includes(
+          compact(query.trim()),
+        )),
+  )
+  const visible = pool
+    .filter((j) => !mode || mode === channel(j))
+    .sort(
+      (a, b) =>
+        (sort === 'salary'
+          ? salary(b) - salary(a)
+          : sort === 'date'
+            ? (b.publishedAt || '').localeCompare(a.publishedAt || '')
+            : 0) || byScore(a, b),
+    )
+  const bossPanel = () => setModal({ type: 'boss' })
+  function added({ id, jobs }) {
+    toggleLive(false)
+    seq.current++
+    setBusy(false)
+    setState((s) => ({ ...s, jobs }))
+    go(0)
+    setMode('boss')
+    detail(jobs.find((j) => j.id === id))
+  }
+  const selectedIds = new Set(selected)
+  const options = visible.filter((j) => !done(j)),
+    chosen = options.filter((j) => selectedIds.has(j.id))
+  const n = chosen.length,
+    m = chosen.filter((j) => j.email).length,
+    b = chosen.filter(isBoss).length
+  const all = n > 0 && n === options.length
+  function selectAll(v) {
+    setSelected(v ? options.map((j) => j.id) : [])
+  }
+  function changeFilter(fn, v) {
+    setSelected([])
+    setAmount(15)
+    fn(v)
+  }
+  function changeCity(v) {
+    changeFilter(setCity, v)
+    if (
+      mode === 'boss' &&
+      !pilot.info?.connected &&
+      v &&
+      v !== prefer &&
+      !jobs.some((j) => isBoss(j) && j.city.includes(v))
+    ) {
+      setMode('')
+      notice('本地暂无该城市的 BOSS 职位，已切换到全部渠道。')
+    }
+    if (!tab) search(resume, v, '')
+  }
+  function choose(job, value) {
+    setSelected((old) => (value ? [...old, job.id] : old.filter((id) => id !== job.id)))
+  }
+  async function pin(j) {
+    try {
+      const on = !pins.includes(j.id)
+      const result = await api('pin', { id: j.id, value: on })
+      setState((s) => ({ ...s, pins: result }))
+      if (!on && tab === 1) choose(j, false)
+      notice(on ? '已加入我的收藏' : '已取消收藏')
+    } catch (e) {
+      notice(e.message)
+    }
+  }
+  const selectBox = () => (
+    <Checkbox
+      label="全选当前筛选结果"
+      checked={all}
+      partial={n > 0 && !all}
+      disabled={!options.length}
+      change={selectAll}
+    />
+  )
+  function apply(set) {
+    if (!set.length) return notice('请先勾选想投递的岗位')
+    setModal({ type: set.every(isBoss) ? 'greet' : 'batch', jobs: set })
+  }
+  function checkResumes(list) {
+    if (!resume) return notice('请先导入对应简历。')
+    setModal({ type: 'check', jobs: list })
+  }
+  const bar = (
+    <PilotBar
+      pilot={pilot}
+      resume={resume}
+      scope={scope}
+      librarySize={jobs.filter(isBoss).length}
+      start={start}
+      history={tab === 2}
+      showRecords={() => go(2)}
+      onlyLive={onlyLive}
+      setOnlyLive={toggleLive}
+      minimum={minimum}
+      setMinimum={(n) => changeFilter(setMinimum, n)}
+    />
+  )
+  function record(rec) {
+    setState((s) => ({ ...s, records: [rec, ...s.records.filter((r) => r.id !== rec.id)] }))
+    if (rec.status !== 'failed') choose(rec, false)
+  }
+  const detail = (j) => setModal({ type: 'detail', job: j })
+  return (
+    <>
+      <header>
+        <div className="wrap top">
+          <button className="brand" onClick={() => go(0)}>
+            <img src="/mark.svg" alt="" />
+            职航
+          </button>
+          <nav>
+            {sections.map(([text, I], i) => (
+              <button key={text} onClick={() => go(i)} className={tab === i ? 'current' : ''}>
+                <I />
+                {text}
+              </button>
+            ))}
+          </nav>
+          <div className="userbar">
+            <button
+              className="prefs"
+              title="投递设置"
+              aria-label="投递设置"
+              onClick={() => setSettings(true)}
+            >
+              <Settings />
+              <span>投递设置</span>
+              {mail.from && <i />}
+            </button>
+            <span className="line" />
+            <button className="user" aria-label="简历信息" onClick={account}>
+              <b>{p?.name?.slice(0, 1) || <FileText />}</b>
+              <span>{p?.name || '我的简历'}</span>
+              <ChevronDown />
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="wrap">
+        {tab === 2 && bar}
+        {tab === 2 ? (
+          <History
+            records={records}
+            checkResumes={checkResumes}
+            back={() => go(0)}
+            retry={(r) => {
+              const j = jobs.find((a) => r.id === a.id)
+              j ? apply([j]) : notice('当前简历或岗位不可用，请先重新匹配。')
+            }}
+          />
+        ) : (
+          <>
+            {(tab === 0 || !resume) && <Banner resume={resume} open={account} upload={upload} />}
+            {!resume ? (
+              <div className="panel">
+                <Empty
+                  icon={Upload}
+                  title="导入你的第一份简历"
+                  detail="支持 DOCX、PDF 和 TXT 文件，简历会在本机解析。"
+                  action={upload}
+                  button="选择文件"
+                />
+              </div>
+            ) : (
+              <>
+                {(mode === 'boss' || mode === '' || pilot.info?.connected || pilot.info?.running) &&
+                  bar}
+                <div className="sectionbar">
+                  <div className="titlegroup">
+                    <h2>{tab ? '我的收藏' : '推荐岗位'}</h2>
+                    <span className="count">{visible.length}</span>
+                    {!tab &&
+                      (mode === 'boss' ? (
+                        <button className="refresh boss-link" onClick={bossPanel}>
+                          手动添加职位
+                          <ArrowUpRight />
+                        </button>
+                      ) : (
+                        <button
+                          title="刷新岗位"
+                          className="refresh"
+                          disabled={busy}
+                          onClick={() => search(resume, city, query, true)}
+                        >
+                          <RefreshCw className={busy ? 'spin' : ''} />
+                          <span>{busy ? '匹配中' : '刷新'}</span>
+                        </button>
+                      ))}
+                  </div>
+                  <div className="filters">
+                    <form
+                      className="search"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        mode === 'boss'
+                          ? start(pilot.info.connected ? 'search' : 'connect')
+                          : search(resume, city, query.trim(), true)
+                      }}
+                    >
+                      <button title="联网搜索" aria-label="联网搜索">
+                        <Search />
+                      </button>
+                      <input
+                        type="search"
+                        aria-label="搜索岗位或公司"
+                        value={query}
+                        placeholder="搜索岗位或公司"
+                        maxLength={40}
+                        onChange={(e) => changeFilter(setQuery, e.target.value)}
+                      />
+                    </form>
+                    <Picker
+                      label="工作城市"
+                      icon={MapPin}
+                      choices={cities}
+                      value={city}
+                      change={changeCity}
+                      active={city && city !== prefer}
+                    />
+                    <Picker
+                      label="排序"
+                      icon={ArrowDownWideNarrow}
+                      choices={sorts}
+                      value={sort}
+                      change={(v) => {
+                        setAmount(15)
+                        setSort(v)
+                      }}
+                      active={sort !== 'match'}
+                    />
+                  </div>
+                </div>
+                <section className="panel" aria-label="岗位列表">
+                  <div className="channels">
+                    {modes.map(([v, label]) => (
+                      <button
+                        key={v}
+                        className={mode === v ? 'selected' : ''}
+                        aria-pressed={mode === v}
+                        onClick={() => changeFilter(setMode, v)}
+                      >
+                        {label}
+                        <span>{v ? pool.filter((j) => channel(j) === v).length : pool.length}</span>
+                      </button>
+                    ))}
+                    {mode === 'boss' ? (
+                      <small>
+                        {activeList
+                          ? '本次搜索 · 已去重'
+                          : pilot.info.connected
+                            ? '本机累计岗位'
+                            : '本机保存的岗位 · 扫码后可更新'}
+                      </small>
+                    ) : (
+                      <button className="addboss" onClick={bossPanel}>
+                        <Plus />
+                        添加 BOSS 职位
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid tablehead">
+                    <div>{selectBox()}</div>
+                    <span>岗位信息</span>
+                    <span>薪资范围</span>
+                    <span>地点 / 要求</span>
+                    <span className="skillcol">匹配技能</span>
+                    <span className="via">投递方式</span>
+                    <button
+                      className={'sortscore' + (sort === 'match' ? ' on' : '')}
+                      onClick={() => setSort('match')}
+                    >
+                      匹配度 {sort === 'match' && <ArrowDownWideNarrow />}
+                    </button>
+                    <span className="actions">操作</span>
+                  </div>
+                  {visible.slice(0, amount).map((j) => (
+                    <article
+                      className={'grid row' + (selectedIds.has(j.id) ? ' picked' : '')}
+                      key={j.id}
+                      onClick={() => detail(j)}
+                    >
+                      <label className="pick" onClick={(e) => e.stopPropagation()}>
+                        <Checkbox
+                          label={'选择 ' + j.title}
+                          checked={selectedIds.has(j.id) && !done(j)}
+                          disabled={!!done(j)}
+                          change={(on) => choose(j, on)}
+                        />
+                      </label>
+                      <div className="job-line">
+                        <Company name={j.company} />
+                        <div>
+                          <button className="job-title" title={j.title}>
+                            {j.title}
+                          </button>
+                          <p title={j.company}>{j.company}</p>
+                        </div>
+                      </div>
+                      <span className={'salary' + (j.salary === '面议' ? ' openpay' : '')}>
+                        {j.salary}
+                      </span>
+                      <div className="place">
+                        <div>{j.city}</div>
+                        <p>
+                          {[
+                            j.experience === '未注明'
+                              ? j.type === '未注明'
+                                ? ''
+                                : j.type
+                              : j.experience,
+                            j.education === '未注明'
+                              ? ''
+                              : j.education.replace(/及以上/, '').replace(' / ', '/'),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '要求未注明'}
+                        </p>
+                      </div>
+                      <div className="skillcol">
+                        <Tags job={j} />
+                      </div>
+                      <div className="via">
+                        <Channel job={j} record={byId[j.id]} />
+                      </div>
+                      <div className="sc">
+                        <Score job={j} />
+                      </div>
+                      <div className="actions">
+                        <Star active={pins.includes(j.id)} toggle={() => pin(j)} />
+                        <button className="icon detail" title="查看详情" aria-label="查看详情">
+                          <ChevronRight />
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                  {!visible.length &&
+                    (busy ? (
+                      <Empty
+                        icon={LoaderCircle}
+                        title="正在查找匹配岗位…"
+                        detail="将根据简历技能、经验、学历和工作地点进行排序。"
+                      />
+                    ) : tab === 1 && !pins.length ? (
+                      <Empty
+                        icon={Bookmark}
+                        title="还没有收藏岗位"
+                        detail="点击岗位右侧的书签，就可以保存到这里。"
+                        action={() => go(0)}
+                        button="查看推荐岗位"
+                      />
+                    ) : (
+                      <Empty
+                        title="没有符合条件的岗位"
+                        detail={
+                          query
+                            ? '按回车联网搜索这个关键词，或调整筛选条件。'
+                            : '尝试更换城市、投递方式或搜索关键词。'
+                        }
+                        action={() => {
+                          reset()
+                          toggleLive(false)
+                        }}
+                        button="清空筛选"
+                      />
+                    ))}
+                  {visible.length > amount && (
+                    <button className="loadmore" onClick={() => setAmount((v) => v + 15)}>
+                      查看更多岗位（剩余 {visible.length - amount} 个）
+                      <ChevronDown />
+                    </button>
+                  )}
+                </section>
+                <div className="footnote">
+                  <button onClick={() => setModal({ type: 'sources' })}>
+                    <Info />
+                    岗位来源与评分说明
+                  </button>
+                  {status && <span>最近匹配于 {status.time}</span>}
+                </div>
+                <footer>
+                  <div className="wrap bottom">
+                    <label>
+                      {selectBox()}
+                      <span>全选{options.length > 0 ? ' (' + options.length + ')' : ''}</span>
+                    </label>
+                    <span className="line" />
+                    <span className="num">
+                      已选 <b>{n}</b> 个岗位
+                    </span>
+                    {n > 0 && (
+                      <button className="text clear" onClick={() => setSelected([])}>
+                        清空
+                      </button>
+                    )}
+                    <div className="spacer" />
+                    {n > 0 ? (
+                      <span className="hint">
+                        {[
+                          b > 0 && b + ' 个 BOSS 沟通',
+                          m > 0 && m + ' 个邮箱直投',
+                          n > m + b && n - m - b + ' 个需在原站提交',
+                        ]
+                          .filter(Boolean)
+                          .join('，')}
+                      </span>
+                    ) : (
+                      <span className="hint">
+                        <ShieldCheck />
+                        {mode === 'boss' ? '先打招呼，对方同意后再发附件' : '确认后才会发送简历'}
+                      </span>
+                    )}
+                    <button className="primary apply" onClick={() => apply(chosen)}>
+                      <Send />
+                      {mode === 'boss' || (b > 0 && n === b) ? '一键打招呼' : '一键投递'}
+                      {n > 0 ? ' (' + n + ')' : ''}
+                    </button>
+                  </div>
+                </footer>
+              </>
+            )}
+          </>
+        )}
+      </main>
+      {modal?.type === 'sources' && (
+        <Modal title="岗位来源与评分说明" close={close}>
+          <div className="modal-body">
+            <h3>BOSS 直聘搜索词</h3>
+            <p>{query.trim() || scope.keywords.join('、') || '请先输入关键词'}</p>
+            <h3>其他渠道搜索词</h3>
+            <p>{status?.keys?.join('、') || '尚未联网搜索'}</p>
+            <h3>岗位来源</h3>
+            <p>
+              BOSS
+              直聘扫码后会按设置逐组翻页，以职位编号在本机去重保存。未连接时展示已保存的岗位。以下来源联网查询。
+            </p>
+            {status?.sources?.map((a) => (
+              <p key={a.name}>
+                {a.name} · {a.count} 个 {a.error && '（' + a.error + '）'}
+              </p>
+            ))}
+            <p>
+              推荐列表合并本地保存的公开招聘信息和联网搜索结果。部分渠道会短时缓存。请查看原文，确认职位仍开放并核对收件人。
+            </p>
+            <h3>匹配分如何计算</h3>
+            <p>
+              岗位适配 35 分、技能 40 分、经验 10 分、学历 10 分、城市 5
+              分。广州、深圳均有城市加分。默认推荐 40 分及以上岗位，同分优先显示 BOSS
+              直聘岗位。点开职位可查看每项得分，匹配分不能预测录用概率。
+            </p>
+            <p>全选覆盖所有筛选结果，包括尚未展开的岗位，自动跳过已投递的岗位。</p>
+          </div>
+        </Modal>
+      )}
+      {modal?.type === 'boss' && (
+        <BossSearch resume={resume} city={city} query={query} close={close} added={added} />
+      )}
+      {modal?.type === 'upload' && <Import close={close} accept={changeResume} />}
+      {modal?.type === 'profile' && (
+        <Profile
+          resume={resume}
+          close={close}
+          upload={upload}
+          remove={() => changeResume(null).catch((e) => notice(e.message))}
+        />
+      )}
+      {modal?.type === 'detail' && (
+        <Detail
+          job={modal.job}
+          record={byId[modal.job.id]}
+          close={close}
+          apply={() => apply([modal.job])}
+          pinned={pins.includes(modal.job.id)}
+          pin={() => pin(modal.job)}
+        />
+      )}
+      {modal?.type === 'batch' && (
+        <Batch
+          jobs={modal.jobs}
+          resume={resume}
+          close={close}
+          mail={mail}
+          configure={() => setSettings(true)}
+          onRecord={record}
+          records={byId}
+          automate={modal.manual ? null : apply}
+        />
+      )}
+      {['check', 'greet'].includes(modal?.type) && (
+        <BossConfirm
+          jobs={modal.jobs}
+          resume={resume}
+          pilot={pilot}
+          checking={modal.type === 'check'}
+          close={close}
+          manual={(items) => setModal({ type: 'batch', jobs: items, manual: true })}
+        />
+      )}
+      {settings && (
+        <MailSettings
+          resume={resume}
+          close={() => setSettings(false)}
+          mail={mail}
+          save={(v) => {
+            setMail(v)
+            setSettings(false)
+            notice(v.from ? '邮箱已连接' : '邮箱设置已清除')
+          }}
+        />
+      )}
+      {msg && (
+        <div className="toast" role="status">
+          {msg}
+        </div>
+      )}
+    </>
+  )
+}
+createRoot(document.getElementById('root')).render(<App />)

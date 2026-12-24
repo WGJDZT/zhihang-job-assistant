@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<job id="InstallShortcut">
+<script language="JScript"><![CDATA[
+// Windows Script Host, using only the current user's shell and file system.
+var shell = new ActiveXObject("WScript.Shell");
+var fs = new ActiveXObject("Scripting.FileSystemObject");
+var root = fs.GetParentFolderName(fs.GetParentFolderName(WScript.ScriptFullName));
+var target = fs.BuildPath(root, "启动职航.cmd");
+var used = {};
+
+function keyName(value) {
+    // Windows may read Ctrl+Alt+J back as Alt+Ctrl+J.
+    return String(value).toUpperCase().split("+").sort().join("+");
+}
+
+function shortcutPath(desktop) {
+    for (var i = 1; i <= 100; i++) {
+        var name = i == 1 ? "职航.lnk" : "职航 (" + i + ").lnk";
+        var path = fs.BuildPath(desktop, name);
+        if (fs.FolderExists(path)) continue;
+        if (!fs.FileExists(path)) return path;
+        try {
+            if (fs.GetFile(path).Attributes & 1024) continue;
+            var link = shell.CreateShortcut(path);
+            if (link.TargetPath.toLowerCase() == target.toLowerCase() && !link.Arguments)
+                return path;
+        } catch (ignore) {}
+    }
+    throw new Error("未找到可用的快捷方式名称。");
+}
+
+// Desktop shortcuts and Start Menu shortcuts can register system-wide keys.
+// Leave unrelated links untouched. Do not follow directory junctions.
+function scan(directory, recursive, own) {
+    if (!directory || !fs.FolderExists(directory)) return;
+    try {
+        var folder = fs.GetFolder(directory);
+        var entries = new Enumerator(folder.Files);
+        for (; !entries.atEnd(); entries.moveNext()) {
+            var file = entries.item();
+            if (fs.GetExtensionName(file.Name).toLowerCase() != "lnk" ||
+                file.Path.toLowerCase() == own.toLowerCase()) continue;
+            try {
+                used[keyName(shell.CreateShortcut(file.Path).Hotkey)] = true;
+            } catch (ignore) {}
+        }
+        if (!recursive) return;
+        entries = new Enumerator(folder.SubFolders);
+        for (; !entries.atEnd(); entries.moveNext()) {
+            var sub = entries.item();
+            if (!(sub.Attributes & 1024)) scan(sub.Path, true, own);
+        }
+    } catch (ignore) {}
+}
+
+function install() {
+    if (!fs.FileExists(target)) throw new Error("找不到启动职航.cmd，请先完整解压项目。");
+    // In tests use a temporary directory and never touch the real shell folders.
+    var sandbox = WScript.Arguments.Named.Exists("testdir");
+    var desktop = sandbox ? WScript.Arguments.Named.Item("testdir") : shell.SpecialFolders("Desktop");
+    if (!desktop || !fs.FolderExists(desktop)) throw new Error("找不到桌面文件夹。");
+    var path = shortcutPath(desktop);
+    scan(desktop, false, path);
+    if (!sandbox) {
+        scan(shell.SpecialFolders("AllUsersDesktop"), false, path);
+        scan(shell.SpecialFolders("StartMenu"), true, path);
+        scan(shell.SpecialFolders("AllUsersStartMenu"), true, path);
+    }
+    var key = "Ctrl+Alt+J";
+    if (used[keyName(key)]) key = "Ctrl+Alt+Shift+J";
+    if (used[keyName(key)]) key = "";
+
+    var shortcut = shell.CreateShortcut(path);
+    shortcut.TargetPath = target;
+    shortcut.WorkingDirectory = root;
+    shortcut.Description = "职航 · 简历投递助手";
+    shortcut.WindowStyle = 1;
+    shortcut.Hotkey = key;
+    shortcut.Save();
+
+    var saved = shell.CreateShortcut(path);
+    if (saved.TargetPath.toLowerCase() != target.toLowerCase() ||
+        keyName(saved.Hotkey) != keyName(key)) throw new Error("快捷方式未能正确保存。");
+    WScript.Echo("桌面快捷方式已就绪  " + path);
+    WScript.Echo(key ? "按 " + key + " 或双击快捷方式打开职航。" :
+        "两个备用组合键均已占用。请双击打开，或在快捷方式属性中设置其他按键。");
+}
+
+try {
+    install();
+} catch (error) {
+    WScript.Echo("安装失败  " + error.message);
+    WScript.Quit(1);
+}
+]]></script>
+</job>
