@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { progressNames } from './boss-status'
+import { channelLabel, portalKey } from '../shared/portals.mjs'
 import {
   Check,
   ChevronDown,
@@ -478,7 +479,7 @@ export function Channel({ job, record }) {
   ) : (
     <span className="channel">
       <ArrowUpRight />
-      官网申请
+      {channelLabel(job)}
     </span>
   )
 }
@@ -599,7 +600,7 @@ export function Detail({ job: j, record, close, apply, pinned, pin }) {
           ) : (
             <>
               <Globe2 />
-              官网申请
+              {portalKey(j.source) ? '查看申请清单' : '官网申请'}
             </>
           )}
         </button>

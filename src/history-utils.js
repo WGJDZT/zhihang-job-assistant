@@ -1,4 +1,5 @@
 import { canCheck, progressNames } from './boss-status.js'
+import { channelLabel } from '../shared/portals.mjs'
 
 const labels = {
   ...progressNames,
@@ -72,7 +73,7 @@ export function historyCsv(rows) {
       record.title,
       record.company,
       record.city,
-      record.source === 'BOSS 直聘' ? 'BOSS 直聘' : record.email ? '邮箱直投' : '官网申请',
+      channelLabel(record),
       statusLabel(record.status),
     ])
   }

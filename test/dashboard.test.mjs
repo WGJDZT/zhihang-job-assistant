@@ -6,7 +6,7 @@ import { build } from 'vite'
 
 // Exercise the actual application with all requests fulfilled in memory.
 // No personal profile, running service, recruitment account or email is used.
-test('网页验收：换简历、方向筛选、核对重复公司、选择范围、记录导出和窄屏操作', async (t) => {
+test('网页验收：换简历、方向筛选、核对重复公司、原站申请、选择范围、记录导出和窄屏操作', async (t) => {
   const origin = 'http://127.0.0.1:4319'
   const built = await build({
     configFile: false,
@@ -64,7 +64,26 @@ test('网页验收：换简历、方向筛选、核对重复公司、选择范�
     source: '示例邮箱',
     email: 'jobs@example.org',
   }
+  const portalJobs = [
+    {
+      ...jobs[0],
+      id: '51job-123456789',
+      source: '前程无忧',
+      title: '自动化测试工程师',
+      company: '示例丁',
+      url: 'https://jobs.51job.com/guangzhou/123456789.html',
+    },
+    {
+      ...jobs[0],
+      id: 'zl-CC000000001J00000000001',
+      source: '智联招聘',
+      title: '软件测试工程师',
+      company: '示例戊',
+      url: 'https://www.zhaopin.com/jobdetail/CC000000001J00000000001.htm',
+    },
+  ]
   let searches = 0
+  const portalQueries = []
   const updates = []
   const records = [
     { ...jobs[2], id: 'prior', status: 'waiting', filename: resume.filename, at: Date.now() },
@@ -81,7 +100,13 @@ test('网页验收：换简历、方向筛选、核对重复公司、选择范�
     watchIds: [],
     searched: true,
   }
-  const state = { resume, records, jobs: [...jobs, mailJob], pins: [jobs[0].id], pilot }
+  const state = {
+    resume,
+    records,
+    jobs: [...jobs, mailJob, ...portalJobs],
+    pins: [jobs[0].id],
+    pilot,
+  }
   const embedded = {
     filename: '嵌入式示例.txt',
     roleOptions: ['嵌入式工程师', '数据分析师'],
@@ -142,7 +167,18 @@ test('网页验收：换简历、方向筛选、核对重复公司、选择范�
     }
     if (p === '/api/search') {
       searches++
-      return r.fulfill({ json: { jobs: state.jobs, sources: [{ count: state.jobs.length }] } })
+      const request = r.request().postDataJSON()
+      portalQueries.push(request)
+      const sources = ['51job', 'zhaopin'].map((portal, i) => ({
+        portal,
+        name: portalJobs[i].source,
+        count: 1,
+        city: '广州',
+        keyword: request.query || state.resume.profile.keywords[0],
+        searchUrl: 'https://example.org/' + portal,
+        ...(i && request.retryPortal !== portal && { error: '需验证', paused: true }),
+      }))
+      return r.fulfill({ json: { jobs: state.jobs, sources } })
     }
     if (p === '/api/apply') {
       updates.push(r.request().postDataJSON())
@@ -253,6 +289,36 @@ test('网页验收：换简历、方向筛选、核对重复公司、选择范�
       'overflow ' + width,
     )
   }
+  await page.setViewportSize({ width: 320, height: 820 })
+  const actionCount = actions.length
+  for (const job of portalJobs) {
+    await page.locator('.channels').getByRole('button', { name: job.source }).click()
+    const info = page.locator('.portal-status')
+    assert.ok(await info.getByRole('link').isVisible())
+    if (job.source === '智联招聘') {
+      const next = page.waitForResponse(origin + '/api/search')
+      await info.getByRole('button', { name: '重新尝试' }).click()
+      await next
+      assert.equal(portalQueries.at(-1).retryPortal, 'zhaopin')
+    }
+    await info.getByText(/广州 · 读取 1 个/).waitFor()
+    assert.deepEqual(await rows.locator('.job-title').allTextContents(), [job.title])
+    assert.equal(await page.locator('footer .num b').textContent(), '0')
+    assert.equal(await rows.getByRole('checkbox').isChecked(), false)
+    await rows.getByRole('checkbox').check()
+    assert.ok(await page.locator('footer input').isChecked())
+    assert.ok(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      job.source + ' 窄屏溢出',
+    )
+    await page.locator('footer').getByRole('button', { name: '查看申请清单' }).click()
+    const target = page.locator('dialog .target-line')
+    assert.equal(await target.locator('strong').textContent(), job.title)
+    assert.equal(await target.getByRole('link').getAttribute('href'), job.url)
+    await page.keyboard.press('Escape')
+    assert.equal(updates.length, 0)
+    assert.equal(actions.length, actionCount)
+  }
   await page.setViewportSize({ width: 1200, height: 870 })
   await click('邮箱直投')
   assert.ok(await rows.first().getByRole('checkbox').isDisabled())
@@ -287,6 +353,13 @@ test('网页验收：换简历、方向筛选、核对重复公司、选择范�
   assert.equal(await page.getByLabel('搜索岗位或公司').inputValue(), '')
   assert.equal(await page.getByLabel('排序', { exact: true }).inputValue(), 'match')
   assert.equal(await page.locator('.picked').count(), 0)
+  await page.locator('.channels').getByRole('button', { name: '前程无忧' }).click()
+  const extended = page.waitForResponse(origin + '/api/search')
+  await page.locator('.portal-terms').getByRole('button', { name: '单片机' }).click()
+  await extended
+  assert.equal(portalQueries.at(-1).query, '单片机')
+  assert.equal(portalQueries.at(-1).version, embedded.version)
+  assert.equal(await page.getByLabel('搜索岗位或公司').inputValue(), '')
   await click(/^全部(岗位|渠道)/)
   const titles = page.locator('.grid.row .job-title')
   assert.deepEqual(await titles.allTextContents(), [firmware.title, web.title])

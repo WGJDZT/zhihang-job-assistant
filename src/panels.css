@@ -991,7 +991,7 @@ summary {
   align-items: center;
 }
 .channels {
-  gap: 30px;
+  gap: clamp(16px, 2vw, 28px);
   padding: 0 23px;
   border-bottom: 1px solid #e8edf6;
 }
@@ -1037,6 +1037,72 @@ summary {
 .channel.boss {
   color: #008f8d;
   font-weight: 500;
+}
+.portal-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  padding: 12px 22px;
+  color: #516481;
+  background: #f7faff;
+  border-bottom: 1px solid #e8edf6;
+  font-size: 13px;
+}
+.portal-status strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.portal-status span,
+.portal-status a,
+.portal-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.portal-status a {
+  color: var(--blue);
+  gap: 1px;
+}
+.portal-status a:hover {
+  text-decoration: underline;
+}
+.portal-status svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.portal-tip {
+  margin-left: auto;
+  font-size: 12px;
+}
+.portal-terms,
+.portal-terms button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.portal-terms {
+  width: 100%;
+}
+.portal-terms button {
+  gap: 2px;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: #eaf1ff;
+  color: #1b57b8;
+}
+.portal-terms button:hover {
+  background: #dce9ff;
+}
+.portal-error {
+  width: 100%;
+  color: #99520e;
+}
+.portal-error button {
+  flex-shrink: 0;
 }
 .refresh.boss-link {
   color: #476b9e;
@@ -1114,13 +1180,13 @@ summary {
   color: var(--blue);
   margin-top: 7px;
 }
-@media (max-width: 900px) {
+@media (max-width: 1030px) {
   .channels small,
   .channels button.addboss {
     display: none;
   }
   .channels {
-    gap: 25px;
+    gap: 16px;
     padding: 0 14px;
   }
 }
@@ -1134,17 +1200,30 @@ summary {
     min-width: 100px;
   }
   .channels {
-    justify-content: space-between;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0 6px;
     padding: 0 12px;
   }
   .channels button {
-    height: 45px;
+    height: 39px;
+    justify-content: center;
     font-size: 12.5px;
     gap: 3px;
   }
   .channels button span {
     font-size: 11px;
+  }
+  .portal-status {
+    gap: 7px 12px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .portal-status strong {
+    width: 100%;
+  }
+  .portal-tip {
+    margin-left: 0;
   }
 }
 @media (max-width: 510px) {
@@ -1162,9 +1241,6 @@ summary {
   }
   .boss-actions .text {
     font-size: 12px;
-  }
-  .channels button span {
-    display: none;
   }
   .filters .picker {
     padding: 0 7px;

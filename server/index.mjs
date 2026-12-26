@@ -16,6 +16,7 @@ import {
   restoreMailReview,
 } from './delivery.mjs'
 import { fetchLiveJobs } from './live.mjs'
+import { createPortalSearch } from './portals.mjs'
 import { fetchMailJobs, mailEntries } from './mailjobs.mjs'
 import { importBoss } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
@@ -177,27 +178,30 @@ function requireVersion(v) {
   assertInput(active && active.version === v, '简历已更换，请刷新页面后重新选择。')
 }
 const inFlight = new Map()
-async function refresh({ city = '', version, query = '' }) {
+const fetchPortals = createPortalSearch()
+async function refresh({ city = '', version, query = '', retryPortal = '' }) {
   requireVersion(version)
   assertInput(typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city), '城市名称无效。')
   assertInput(typeof query === 'string', '请输入简短的职位关键词。')
   const keywords = query.trim()
     ? searchTerms(active.profile, { query })
     : active.profile.keywords.filter((k) => k.length <= 24 && !/@|\d{5}/.test(k))
-  const key = JSON.stringify([version, city, keywords])
+  assertInput(['', '51job', 'zhaopin'].includes(retryPortal), '未知招聘渠道。')
+  const key = JSON.stringify([version, city, keywords, retryPortal])
   if (!keywords.length) return { jobs: localJobs(city), sources: [], noKeywords: true }
   if (!inFlight.has(key)) {
     const signal = AbortSignal.timeout(10500)
     const region = city === '广深优先'
     const feeds = [
+      [fetchPortals, city],
       ...(region ? ['广州', '深圳'] : [city]).map((c) => [fetchLiveJobs, c]),
       [fetchMailJobs, region ? '' : city],
     ]
     const task = Promise.all(
       feeds.map(async ([fn, place]) => {
         try {
-          const out = await fn({ keywords, city: place, signal })
-          if (region && place)
+          const out = await fn({ keywords, city: place, signal, retryPortal })
+          if (region && place && fn !== fetchPortals)
             out.sources = out.sources.map((s) => ({ ...s, name: s.name + '（' + place + '）' }))
           return out
         } catch {

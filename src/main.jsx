@@ -45,6 +45,7 @@ import { History } from './history'
 import { JobFilters, getPrefs, persistPrefs } from './job-filters.jsx'
 import { monthlySalary, preferenceTest, standard } from './job-filters.js'
 import { preferred as prefer } from '../shared/search-plan.mjs'
+import { portals, portalKey } from '../shared/portals.mjs'
 import './style.css'
 import './panels.css'
 import './automation.css'
@@ -61,11 +62,12 @@ const cityNames =
   )
 const modes = [
   ['boss', 'BOSS 直聘'],
+  ...portals,
   ['mail', '邮箱直投'],
   ['web', '官网申请'],
   ['', '全部岗位'],
 ]
-const channel = (j) => (isBoss(j) ? 'boss' : j.email ? 'mail' : 'web')
+const channel = (j) => (isBoss(j) ? 'boss' : j.email ? 'mail' : portalKey(j.source) || 'web')
 const preferredChannel = (jobs) =>
   jobs.some((j) => isBoss(j) && j.directionMatch !== false && j.score >= 50) ? 'boss' : ''
 const sorts = [
@@ -83,6 +85,67 @@ const salaryMemo = new WeakMap()
 const salary = (job) => {
   if (!salaryMemo.has(job)) salaryMemo.set(job, monthlySalary(job.salary))
   return salaryMemo.get(job)
+}
+
+function PortalSummary({ status, mode, busy, retry, terms, extend }) {
+  const sources = status?.sources?.filter((s) => s.portal === mode) || []
+  const errors = [...new Set(sources.map((s) => s.error).filter(Boolean))]
+  const more = terms.filter((word) => word !== sources[0]?.keyword)
+  return (
+    <div className="portal-status" role="status">
+      {busy ? (
+        <span>
+          <LoaderCircle className="spin" />
+          正在读取原站公开职位…
+        </span>
+      ) : sources.length ? (
+        <>
+          <strong>上次搜索「{sources[0].keyword}」</strong>
+          {sources.map((s) => (
+            <span key={s.name}>
+              {s.city} · {s.error ? '未更新' : '读取 ' + s.count + ' 个'}
+              {s.searchUrl && (
+                <a
+                  href={s.searchUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label={s.name + '原站搜索'}
+                >
+                  原站搜索
+                  <ArrowUpRight />
+                </a>
+              )}
+            </span>
+          ))}
+          <span className="portal-tip">列表含本机已保存的岗位，申请需在原站提交</span>
+          {!errors.length && !!more.length && (
+            <div className="portal-terms">
+              补搜公开岗位
+              {more.map((word) => (
+                <button key={word} onClick={() => extend(word)}>
+                  <Plus />
+                  {word}
+                </button>
+              ))}
+            </div>
+          )}
+          {errors.length > 0 && (
+            <div className="portal-error">
+              <TriangleAlert />
+              {errors.join(' ')}
+              {sources.some((s) => s.paused) && (
+                <button className="text" onClick={retry}>
+                  重新尝试
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <span>输入职位词后按回车搜索，勾选岗位后可逐个在原站申请。</span>
+      )}
+    </div>
+  )
 }
 
 function App() {
@@ -153,7 +216,7 @@ function App() {
     setMsg(text)
     timer.current = setTimeout(() => setMsg(''), 3900)
   }
-  async function search(r = resume, location = city, q = '', announce = false) {
+  async function search(r = resume, location = city, q = '', announce = false, retryPortal = '') {
     if (!r) return
     const number = ++seq.current
     setBusy(true)
@@ -162,6 +225,7 @@ function App() {
         version: r.version,
         city: location === '远程' ? '' : location,
         query: q,
+        ...(retryPortal && { retryPortal }),
       })
       if (seq.current !== number) return
       setState((s) => {
@@ -361,6 +425,8 @@ function App() {
   const n = chosen.length,
     m = chosen.filter((j) => j.email).length,
     b = chosen.filter(isBoss).length
+  const portal = portals.some(([key]) => key === mode)
+  const onSite = n ? !b && !m : portal || mode === 'web'
   const all = n > 0 && n === options.length
   function selectFirst(count) {
     setSelected(options.slice(0, count).map((j) => j.id))
@@ -385,7 +451,7 @@ function App() {
       setMode('')
       notice('本地暂无该城市的 BOSS 职位，已切换到全部渠道。')
     }
-    if (!tab) search(resume, v, '')
+    if (!tab) search(resume, v, query.trim())
   }
   function choose(job, value) {
     setSelected((old) => (value ? [...old, job.id] : old.filter((id) => id !== job.id)))
@@ -502,7 +568,11 @@ function App() {
               </div>
             ) : (
               <>
-                {(mode === 'boss' || mode === '' || pilot.info?.connected || pilot.info?.running) &&
+                {(mode === 'boss' ||
+                  mode === '' ||
+                  (!portal && pilot.info?.connected) ||
+                  pilot.info?.locked ||
+                  pilot.info?.running) &&
                   bar}
                 <div className="sectionbar">
                   <div className="titlegroup">
@@ -594,6 +664,8 @@ function App() {
                             ? '本机累计岗位'
                             : '本机累计 ' + jobs.filter(isBoss).length + ' 个 · 扫码后可更新'}
                       </small>
+                    ) : portal ? (
+                      <small>公开职位 · 原站申请</small>
                     ) : (
                       <button className="addboss" onClick={bossPanel}>
                         <Plus />
@@ -601,6 +673,19 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {tab === 0 && portal && (
+                    <PortalSummary
+                      status={status}
+                      mode={mode}
+                      busy={busy}
+                      retry={() => search(resume, city, query.trim() || status.keys[0], true, mode)}
+                      terms={p.keywords || []}
+                      extend={(word) => {
+                        changeFilter(setQuery, '')
+                        search(resume, city, word, true)
+                      }}
+                    />
+                  )}
                   {tab === 0 && (
                     <JobFilters
                       role={p.role}
@@ -810,12 +895,20 @@ function App() {
                     ) : (
                       <span className="hint">
                         <ShieldCheck />
-                        {mode === 'boss' ? '先打招呼，对方同意后再发附件' : '确认后才会发送简历'}
+                        {mode === 'boss'
+                          ? '先打招呼，对方同意后再发附件'
+                          : onSite
+                            ? '在招聘原站提交申请'
+                            : '确认后才会发送简历'}
                       </span>
                     )}
                     <button className="primary apply" onClick={() => apply(chosen)}>
-                      <Send />
-                      {mode === 'boss' || (b > 0 && n === b) ? '一键打招呼' : '一键投递'}
+                      {onSite ? <ArrowUpRight /> : <Send />}
+                      {mode === 'boss' || (b > 0 && n === b)
+                        ? '一键打招呼'
+                        : onSite
+                          ? '查看申请清单'
+                          : '一键投递'}
                       {n > 0 ? ' (' + n + ')' : ''}
                     </button>
                   </div>
@@ -832,6 +925,9 @@ function App() {
             <p>{scope.error || scope.words.join('、') || '请先输入关键词'}</p>
             <h3>其他渠道搜索词</h3>
             <p>{status?.keys?.join('、') || '尚未联网搜索'}</p>
+            <p>
+              前程无忧和智联招聘按首个职位词读取每个城市的公开首页。前程无忧在“全部城市”下查询广州和深圳。切换到对应渠道可打开原站，查看搜索详情或处理验证。
+            </p>
             <h3>岗位来源</h3>
             <p>
               BOSS

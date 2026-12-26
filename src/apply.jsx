@@ -389,7 +389,9 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
             ? '投递结果'
             : boss.length && !direct.length && !web.length
               ? 'BOSS 直聘投递清单'
-              : '确认投递'
+              : web.length && !boss.length && !direct.length
+                ? '原站申请清单'
+                : '确认投递'
       }
       close={close}
       locked={!!busy}
@@ -563,7 +565,7 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
           <>
             <h3>
               <Globe2 />
-              官网申请 <small>{web.length}</small>
+              原站申请 <small>{web.length}</small>
             </h3>
             <p>以下岗位需要你在原站提交。完成后点“我已提交”记入投递记录。</p>
             {web.map((j) => (
@@ -572,6 +574,7 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
                   <strong>{j.title}</strong>
                   <p>
                     {j.company} · {j.city}
+                    {j.source && ' · ' + j.source}
                   </p>
                 </div>
                 <a className="text" href={j.url} rel="noreferrer" target="_blank">

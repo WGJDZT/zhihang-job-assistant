@@ -50,7 +50,7 @@ const unknown = '未注明'
 const maxBytes = 512 * 1024
 const cache = new Map()
 
-async function readLimitedText(response) {
+export async function readLimitedText(response) {
   if (!response.body) {
     const text = await response.text()
     if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('响应过大')
@@ -172,7 +172,7 @@ function isHiddenOpenTag(attrs) {
   return false
 }
 
-function stripHiddenElements(html) {
+export function stripHiddenElements(html) {
   const input = stripTagBlocks(stripComments(html), ['script', 'style', 'noscript', 'template'])
   let out = ''
   let i = 0
@@ -217,7 +217,7 @@ function stripHiddenElements(html) {
 }
 
 const entities = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
-function plain(html) {
+export function plain(html) {
   return stripTagBlocks(stripComments(String(html ?? '')), ['script', 'style', 'noscript', 'template'])
     .replace(/<br\b[^>]*>|<\/(?:p|li|div|h\d|tr)>/gi, '\n')
     .replace(/<[^>]*>/g, '')
