@@ -121,8 +121,15 @@ test('换简历、损坏的记录、手机号和用户放弃的进度不能恢�
     null,
   )
   const raw = checkpoint.read()
-  raw.groups[1].keyword = '12345678900'
-  assert.equal(readProgress({ read: () => raw }, resume), null)
+  raw.groups[1].keyword = 'React Native'
+  assert.equal(readProgress({ read: () => raw }, resume).items[1].keyword, 'React Native')
+  for (const word of ['12345678900', 'example.org', '示例同学 产品经理']) {
+    raw.groups[1].keyword = word
+    assert.equal(
+      readProgress({ read: () => raw }, { ...resume, profile: { name: '示例同学' } }),
+      null,
+    )
+  }
   const p = open()
   await run(p, 'discard-search')
   assert.equal(checkpoint.read(), null)

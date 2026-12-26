@@ -23,6 +23,7 @@ import { ScopeButton, SearchStats } from './search-options'
 import { remainingJobs, reviewBatch } from './batch-review'
 import './batch-review.css'
 
+const submitted = (r) => r.status !== 'failed' || r.needsReview
 export function usePilot(state, setState, setSelected) {
   const [updating, setUpdating] = useState(false)
   const [fault, setFault] = useState('')
@@ -74,7 +75,7 @@ export function usePilot(state, setState, setSelected) {
           revision.current = all.pilot.revision
           snapshot = ''
           setState((s) => ({ ...s, ...all }))
-          const done = new Set(all.records.filter((r) => r.status !== 'failed').map((r) => r.id))
+          const done = new Set(all.records.filter(submitted).map((r) => r.id))
           setSelected((old) => old.filter((id) => !done.has(id)))
         } else {
           revision.current = next.revision
@@ -89,7 +90,7 @@ export function usePilot(state, setState, setSelected) {
             return { ...s, jobs: merged, records: records || s.records, pilot: next }
           })
           if (records) {
-            const done = new Set(records.filter((r) => r.status !== 'failed').map((r) => r.id))
+            const done = new Set(records.filter(submitted).map((r) => r.id))
             setSelected((old) => old.filter((id) => !done.has(id)))
           }
         }
@@ -344,6 +345,7 @@ export function BossConfirm({
   const [edits, setEdits] = useState([]),
     [error, setError] = useState('')
   const items = React.useMemo(() => remainingJobs(selection, edits), [selection, edits])
+  const blocked = checking ? [] : items.filter((j) => j.blockers?.length).map((j) => j.id)
   const review = React.useMemo(
     () => (checking ? null : reviewBatch(items, records)),
     [checking, items, records],
@@ -468,8 +470,16 @@ export function BossConfirm({
             </button>
           )}
         </div>
-        {!!(review?.repeatedCompanies || review?.recordedCompanies) && (
-          <div className="review-options" role="group" aria-label="按公司名称检查重复投递">
+        {!!(blocked.length || review?.repeatedCompanies || review?.recordedCompanies) && (
+          <div className="review-options" role="group" aria-label="检查岗位门槛和重复投递">
+            {!!blocked.length && (
+              <div>
+                <span>{blocked.length} 个岗位可能不符合硬性要求</span>
+                <button disabled={updating} onClick={() => remove(blocked)}>
+                  移除门槛不符
+                </button>
+              </div>
+            )}
             {review.repeatedCompanies > 0 && (
               <div>
                 <span>{review.repeatedCompanies} 家公司有多个岗位</span>
@@ -507,6 +517,12 @@ export function BossConfirm({
                 <strong>{j.title}</strong>
                 <p>
                   {j.company} · {j.city}
+                  {!checking &&
+                    j.blockers?.map((s) => (
+                      <span className="review-tag prior" key={s}>
+                        {s}
+                      </span>
+                    ))}
                   {review?.repeated.has(j.id) && <span className="review-tag">同公司多岗</span>}
                   {review?.recorded.has(j.id) && <span className="review-tag prior">已有记录</span>}
                 </p>

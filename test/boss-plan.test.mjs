@@ -69,6 +69,33 @@ test('优先完成广深全部关键词，再查其他城市和全国，显式�
   assert.deepEqual(searchPlan({ city: '', words: ['产品'] }), [{ city: '全国', keyword: '产品' }])
 })
 
+test('自定义搜索词合并推荐词，仍按广深优先执行；单次手输不改变设置', async (t) => {
+  const { command, wait, visited } = setup(t, () => [])
+  const settings = {
+    keywords: ['AI应用'],
+    customKeywords: ['ai 应用', '智能硬件', '硬件测试'],
+    extraCities: [],
+  }
+  await command('search', settings)
+  assert.equal((await wait()).searchStats.groups, 6)
+  assert.deepEqual(
+    visited.map(([city, keyword]) => [city, keyword]),
+    ['AI应用', '智能硬件', '硬件测试'].flatMap((word) => [
+      ['广州', word],
+      ['深圳', word],
+    ]),
+  )
+  await command('search', { ...settings, query: '嵌入式' })
+  assert.equal((await wait()).searchStats.groups, 2)
+  assert.equal(visited.at(-1)[1], '嵌入式')
+  await assert.rejects(
+    command('search', { ...settings, customKeywords: ['https://example.org'] }),
+    /个人信息/,
+  )
+  await assert.rejects(command('search', { customKeywords: ['硬件测试'] }), /最多 10/)
+  assert.equal(visited.length, 8)
+})
+
 test('验证暂停后重放上一页，按页保存、跨轮次去重，页数与重复量都不虚增', async (t) => {
   let verify = true
   const { command, wait, visited, saved, catalog } = setup(

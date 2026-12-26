@@ -496,17 +496,55 @@ export function analyzeResume(text, filename = '', now = new Date()) {
   }
 }
 
-const chineseYears = '零一二三四五六七八九十'
-function minimumYears(s) {
-  const match = s
-    .replace(/两/g, '二')
-    .match(
-      /(\d{1,2}(?:\.\d)?|[一二三四五六七八九十])\s*(?:年?\s*[-~到至—–]\s*(?:\d+|[一二三四五六七八九十]))?\s*年(?!以下)/,
-    )
-  return match ? (Number.isNaN(+match[1]) ? chineseYears.indexOf(match[1]) : +match[1]) : null
-}
-const unrestricted = /不限|无要求|不要求|均可|无硬性要求/
+const optional =
+  /优先(?!级)|加分|更佳|为佳|最好|可选|非必|非强制|非硬性|无需|不要求|不强求|不强制|可放宽|不限于/
+const unrestricted = /^(?:不限|无要求|不要求|无硬性要求)$/
 const unknown = /^(?:未注明|未说明|未披露|未知|暂无|-+)?$/
+
+// Keep preferences local to their clause. "本科及以上，硕士优先" still
+// requires a bachelor's degree. A card may repeat a truncated fragment of
+// the original text ("硕士", "3年") that lost its "优先" qualifier.
+function clauses(text) {
+  return text
+    .split(/[,;。!！·\n]|(?=\([^()]{1,24}(?:优先|加分|为佳))/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function firmField(value, original, firm) {
+  return clauses(clean(value))
+    .filter((s) => !optional.test(s))
+    .map(compact)
+    .filter((s) => !original.includes(s) || firm.includes(s))
+    .join('\n')
+}
+
+function minimumYears(text, structured = false) {
+  const years = text
+    .replace(/两/g, '二')
+    .replace(/[零一二三四五六七八九十](?=[年+~至到—–-])/g, (c) =>
+      '零一二三四五六七八九十'.indexOf(c),
+    )
+  const range = /(?<![\d.])(\d{1,2}(?:\.\d)?)(?:年?[-~到至—–]\d{1,2})?\+?年/g
+  const minimums = []
+  for (const match of years.matchAll(range)) {
+    const before = years.slice(Math.max(0, match.index - 12), match.index)
+    const after = years.slice(match.index + match[0].length, match.index + match[0].length + 20)
+    if (
+      !structured &&
+      !/(?:工作经验|工作年限|从业年限)(?:要求)?:?(?:至少|不低于)?$/.test(before) &&
+      !/^(?:及?以上)?(?:或|\/)?(?:\d{1,2}(?:[-~]\d{1,2})?年)?[^\d\n]{0,14}(?:经验|工作经历)/.test(
+        after,
+      )
+    )
+      continue
+    if (/^(?:及?以下|以内|内)/.test(after) || /(?:不超过|最多|至多)$/.test(before)) return 0
+    if (minimums.length && /其中/.test(before)) continue
+    minimums.push(Number(match[1]))
+  }
+  // Alternatives such as "1-3年或3-5年" mustn't take the stricter limit.
+  return minimums.length ? Math.min(...minimums) : null
+}
 
 // "Python、Java 或 Go" describes alternatives, not three mandatory skills.
 function alternativeSkills(desc, skills) {
@@ -521,24 +559,109 @@ function alternativeSkills(desc, skills) {
   return accepted
 }
 
-function graduationBatches(requirements) {
+function graduationBatches(head, description) {
   const batches = new Set()
-  const range = /(?<!\d)(?:20)?(\d{2})\s*(?:(?:[\/、\-~]|或|至|和)\s*(?:20)?(\d{2})\s*)?届/g
-  for (const [, first, second] of requirements.matchAll(range)) {
-    batches.add(2000 + Number(first))
-    if (second) batches.add(2000 + Number(second))
+  const list = /(?<!\d)(?:20)?\d{2}(?:届?[\/、\-~—–或至到和](?:20)?\d{2})*届/g
+  const targeted = description.filter((s) =>
+    /仅招|仅限|(?<!不)限(?:招|于|为|\d)|只招|须|要求|面向|招聘对象|毕业届别|毕业年份/.test(s),
+  )
+  const text = [head, ...targeted].join('\n')
+  if (/不限届|届别不限|届及?以[前后]|届起/.test(text)) return []
+  for (const [group] of text.matchAll(list)) {
+    let previous
+    for (const [, separator, number] of group.matchAll(/([-~—–至到]?)(?:20)?(\d{2})/g)) {
+      const year = 2000 + Number(number)
+      if (separator && previous) {
+        for (let i = previous + 1; i < year; i++) batches.add(i)
+      }
+      batches.add(year)
+      previous = year
+    }
   }
   return [...batches]
+}
+
+function experienceRequirement(experience, original, firm) {
+  if (
+    unrestricted.test(experience) ||
+    (/应届|无经验|实习|在校生/.test(experience) && !/不(?:接受|招|考虑)应届/.test(original)) ||
+    /(?:经验|年限)(?:要求)?:?(?:不限|无要求|无硬性要求)|(?:不限|无需|不要求)(?:工作)?经验|(?<!不)(?:接受|欢迎|可招)(?:优秀)?应届|应届(?:毕业)?生(?:也|亦)?可/.test(
+      original,
+    )
+  )
+    return 0
+  const listed = minimumYears(experience, true)
+  if (listed == null) return minimumYears(firm)
+  // A pasted listing can expose only the first of two acceptable ranges.
+  if (/年[^\n]{0,16}[或/][^\n]{0,12}年/.test(firm))
+    return Math.min(listed, minimumYears(firm) ?? listed)
+  return listed
+}
+
+function jobRequirements(job, title, desc) {
+  const firmParts = clauses(desc).filter((s) => !optional.test(s))
+  const details = firmParts.map(compact)
+  const firmTitle = clauses(title).filter((s) => !optional.test(s))
+  const original = [title, desc].map(compact).join('\n')
+  const firm = [...firmTitle.map(compact), ...details].join('\n')
+  const experience = firmField(job.experience, original, firm)
+  const education = firmField(job.education, original, firm)
+  const head = [
+    ...firmTitle.map(compact),
+    experience,
+    education,
+    firmField(job.type, original, firm),
+  ].join('\n')
+  const requirements = [head, ...details].join('\n')
+  const neededYears = experienceRequirement(
+    experience,
+    [compact(job.experience), original].join('\n'),
+    firm,
+  )
+  const openDegree =
+    unrestricted.test(education) ||
+    /(?:学历|学位)(?:要求)?:?(?:不限|无要求|无硬性要求)|(?:不限|不要求|不限制)(?:学历|学位)|无(?:学历|学位)要求/.test(
+      [compact(job.education), original].join('\n'),
+    )
+  const degreeStatements = details.filter((s) =>
+    /(?:博士|硕士|研究生|本科|大专|专科|中专|高中)(?:毕业|及?以上|学历|学位)|(?:学历(?:要求)?|要求|仅限|至少|须为):?(?:全日制)?(?:博士|硕士|研究生|本科|大专|专科|中专|高中)/.test(
+      s,
+    ),
+  )
+  const required =
+    openDegree || /以下|以内/.test(education)
+      ? ''
+      : minimumDegree([education, ...degreeStatements].join('\n'))
+
+  const batches = graduationBatches(head, details)
+  const acceptsGraduates =
+    /(?:在校|在读)(?:生|学生)?[、/或和及](?:应届|已毕业|毕业生)|(?<!不)(?:接受|欢迎|可招)(?:已毕业|往届|应届)|(?:已毕业|往届生?|毕业生)(?:者|人员)?(?:也|亦|均)?可/.test(
+      requirements,
+    )
+  const studentsOnly =
+    !acceptsGraduates &&
+    (/^(?:在校生|在校学生|在读|(?:本科|硕士|博士|研究生)在读)$/.test(experience) ||
+      /(?:只招|仅招|(?<!不)限|须|要求|需为|招聘对象)[:为是]?(?:(?:20)?\d\d届)?(?:全日制)?(?:在校(?:生|大?学生)|在读|(?:本科|硕士|博士|研究生|本硕博)在读)/.test(
+        requirements,
+      ))
+  // University postings sometimes only contain "专业要求：数据分析".
+  // A field of study alone is not evidence of a required practical skill.
+  const skillsText = [...firmTitle, ...firmParts]
+    .filter((s) => !/专业要求:|(?:相关|等)专业|专业毕业|专业$/.test(s))
+    .join('\n')
+  return { neededYears, required, openDegree, batches, acceptsGraduates, studentsOnly, skillsText }
 }
 
 export function matchJob(profile, job) {
   const title = clean(job.title),
     desc = clean(job.description)
-  const tags = Array.isArray(job.tags) ? job.tags : []
+  const tags = Array.isArray(job.tags) ? job.tags.filter((s) => !optional.test(s)) : []
   const skills = Array.isArray(profile.skills) ? profile.skills : []
   const keywords = Array.isArray(profile.keywords) ? profile.keywords : []
-  const accepted = alternativeSkills(desc, skills)
-  const jobText = [title, desc, ...tags].join('\n')
+  const { neededYears, required, openDegree, batches, acceptsGraduates, studentsOnly, skillsText } =
+    jobRequirements(job, title, desc)
+  const accepted = alternativeSkills(skillsText, skills)
+  const jobText = [skillsText, ...tags].join('\n')
   const requested = [
     ...new Set([...extractSkills(jobText), ...tags.filter((s) => skills.includes(s))]),
   ].filter((s) => !accepted.has(s) || skills.includes(s))
@@ -586,17 +709,7 @@ export function matchJob(profile, job) {
   const skillScore = requested.length
     ? Math.round((20 * matched.length) / requested.length + 4 * Math.min(matched.length, 5))
     : 0
-  const experience = clean(job.experience)
-  const neededYears =
-    minimumYears(experience) ??
-    (unrestricted.test(experience) || /应届|实习|毕业生|无经验/.test(experience)
-      ? 0
-      : minimumYears(
-          desc.match(
-            /(?:\d{1,2}|[一二三四五六七八九十两])(?:\s*[-~到至—–]\s*\d{1,2})?\s*年(?:及?以上|起)?[^。，,.\n]{0,12}(?:经验|工作经历)/,
-          )?.[0] || '',
-        ))
-  const years = Number.isFinite(profile.years) ? profile.years : null
+  const years = Number.isFinite(profile.years) && profile.years >= 0 ? profile.years : null
   const expScore =
     neededYears == null
       ? 6
@@ -607,16 +720,8 @@ export function matchJob(profile, job) {
           : years >= neededYears
             ? 10
             : Math.floor((6 * years) / neededYears)
-  const education = clean(job.education)
-  const required =
-    minimumDegree(education) ||
-    (unknown.test(education)
-      ? minimumDegree(
-          desc.match(/(?:博士|硕士|本科|大专|专科)(?:毕业|(?:及?以上)?(?:学历|学位))/)?.[0] || '',
-        )
-      : '')
   const degree = degreeOf(profile.education || '')
-  const eduScore = unrestricted.test(education)
+  const eduScore = openDegree
     ? 10
     : !required
       ? 6
@@ -643,9 +748,14 @@ export function matchJob(profile, job) {
   // A title can be technically similar while actual eligibility is poor.
   // Deduct known barriers in the job-fit component; never assume unknowns.
   const gaps = []
+  const blockers = []
+  const cautions = []
   if (required && eduScore < 10) {
     gaps.push('岗位要求' + required + (degree ? '，简历为' + degree : '，简历学历待核实'))
-    if (degree) direction -= 14 + 8 * (degreeRank(required) - degreeRank(degree) - 1)
+    if (degree) {
+      blockers.push('需' + required + '学历')
+      direction -= 14 + 8 * (degreeRank(required) - degreeRank(degree) - 1)
+    } else cautions.push('学历待核实')
   }
   if (neededYears > 0 && expScore < 10) {
     gaps.push(
@@ -654,27 +764,45 @@ export function matchJob(profile, job) {
         '年经验' +
         (years == null ? '，简历年限待核实' : '，简历约' + years + '年'),
     )
-    if (years != null) direction -= Math.min(24, Math.ceil(6 + 6 * (neededYears - years)))
+    if (years != null) {
+      blockers.push('需 ' + neededYears + ' 年经验')
+      direction -= Math.min(24, Math.ceil(6 + 6 * (neededYears - years)))
+    } else cautions.push('经验年限待核实')
   }
-  const requirements = [title, experience, education, job.type, desc].join('\n')
-  const batches = graduationBatches(requirements)
-  if (profile.graduationYear && batches.length && !batches.includes(profile.graduationYear)) {
-    gaps.push('岗位面向' + batches.join('、') + '届，简历为' + profile.graduationYear + '届')
+  const graduationYear = /^(?:19|20)\d\d$/.test(profile.graduationYear)
+    ? Number(profile.graduationYear)
+    : null
+  const wrongBatch = batches.length && graduationYear && !batches.includes(graduationYear)
+  if (wrongBatch) {
+    blockers.push('限 ' + batches.join('、') + ' 届')
+    gaps.push('岗位面向' + batches.join('、') + '届，简历为' + graduationYear + '届')
     direction -= 31
+  } else if (batches.length && !graduationYear) {
+    cautions.push('毕业届别待核实')
+    gaps.push('岗位面向' + batches.join('、') + '届，简历毕业届别待核实')
+  }
+  if (studentsOnly) {
+    if (profile.graduated === true) {
+      blockers.push('限在校生')
+      gaps.push('岗位面向在读学生，简历显示已毕业')
+      if (!wrongBatch) direction -= 29
+    } else if (profile.graduated !== false) {
+      cautions.push('在读状态待核实')
+      gaps.push('岗位面向在读学生，简历在读状态待核实')
+    }
   } else if (
-    profile.graduated &&
-    /在校(?:生|学)|在读(?:本|大|硕|博|研|学)|(?:本科|硕士|博士|研究生)在读|限在读/.test(requirements)
+    profile.graduated === true &&
+    !acceptsGraduates &&
+    /实习/.test(title + job.type) &&
+    !/全职|正式/.test(job.type)
   ) {
-    gaps.push('岗位面向在读学生，简历显示已毕业')
-    direction -= 29
-  } else if (profile.graduated && /实习/.test(title + job.type) && !/全职|正式/.test(job.type)) {
+    cautions.push('实习资格待确认')
     gaps.push('实习岗位，需确认是否接受已毕业人员')
-    direction -= 10
   }
   if (
     missing.includes('CET-6') &&
     /(?:通过|具备|要求)[^，。；\n]{0,6}(?:CET[- ]?6|英语六级)|(?:CET[- ]?6|英语六级).{0,6}以上/i.test(
-      requirements,
+      jobText,
     )
   ) {
     direction -= 10
@@ -717,6 +845,8 @@ export function matchJob(profile, job) {
     score: breakdown.reduce((sum, item) => sum + item.value, 0),
     matched,
     missing,
+    blockers,
+    cautions,
     reasons,
     breakdown,
   }

@@ -1,7 +1,7 @@
 import { BossWindow, Pause } from './boss-window.mjs'
 import { assertInput, InputError } from './resume.mjs'
 import { bossSearchUrl } from './boss.mjs'
-import { expandKeywords } from './expand-keywords.mjs'
+import { searchTerms } from './expand-keywords.mjs'
 import { defaults, moreCities, preferred, searchPlan } from '../shared/search-plan.mjs'
 import { readProgress, toProgress } from './search-progress.mjs'
 
@@ -224,8 +224,6 @@ export class BossPilot {
         typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city),
         '请选择城市。',
       )
-      const query = typeof input.query === 'string' ? input.query.trim() : ''
-      assertInput(query.length <= 40 && !/[@\r\n]|\d{5}/.test(query), '请勿将个人信息用作搜索词。')
       const sync = action === 'sync'
       const maxPages = sync ? 1 : (input.maxPages ?? defaults.maxPages)
       assertInput(
@@ -237,16 +235,9 @@ export class BossPilot {
         Array.isArray(extraCities) && extraCities.every((c) => moreCities.includes(c)),
         '请选择支持的扩展城市。',
       )
-      const suggestions = expandKeywords(resume.profile)
-      const picked = input.keywords ?? suggestions
-      assertInput(
-        Array.isArray(picked) && picked.every((w) => suggestions.includes(w)),
-        '职位词已变化，请刷新网页后重试。',
-      )
-      const words = query ? [query] : suggestions.filter((w) => picked.includes(w))
       const plan = sync
         ? [{ sync: true, city: city === preferred ? '' : city }]
-        : searchPlan({ words, city, extraCities })
+        : searchPlan({ words: searchTerms(resume.profile, input), city, extraCities })
       if (action === 'sync') assertInput(this.window.open, '请先连接专用浏览器。')
       if (action !== 'connect') assertInput(plan.length, '请在搜索框输入职位关键词。')
       this.clearResults()

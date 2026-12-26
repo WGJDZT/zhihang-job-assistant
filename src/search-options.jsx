@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { Check, Layers, MapPin, Search, SlidersHorizontal } from 'lucide-react'
+import { assertNoName, MAX_TERMS, resolveTerms, splitTerms } from '../shared/job-terms.mjs'
 import { defaults, moreCities, preferred, searchPlan } from '../shared/search-plan.mjs'
 import { Modal } from './ui'
 
@@ -24,21 +25,48 @@ function readSettings() {
 function savedWords() {
   try {
     const choice = JSON.parse(localStorage.getItem(wordKey))
-    if (Array.isArray(choice?.words)) return choice
+    // Migrate the previous single-direction setting when saving next time.
+    if (Array.isArray(choice?.words)) return { [choice.signature]: choice }
+    if (choice && typeof choice === 'object' && !Array.isArray(choice)) return choice
   } catch {}
-  return null
+  return {}
+}
+
+function suggestions(resume) {
+  return resume?.bossKeywords || resume?.profile?.keywords || []
+}
+
+function validate(suggested, picked, custom, name) {
+  try {
+    return { words: assertNoName(resolveTerms(suggested, picked, custom), name), error: '' }
+  } catch (e) {
+    return { words: [], error: e.message }
+  }
 }
 
 export function useScope(resume, city, query) {
   const [prefs, setPrefs] = useState(readSettings)
-  const [choice, setChoice] = useState(savedWords)
-  const suggested = resume?.bossKeywords || resume?.profile.keywords || []
+  const [choices, setChoices] = useState(savedWords)
+  const suggested = suggestions(resume)
+  const name = resume?.profile?.name
   const signature = JSON.stringify(suggested)
-  const chosen =
-    choice?.signature === signature ? suggested.filter((w) => choice.words.includes(w)) : []
-  const keywords = chosen.length ? chosen : suggested
+  function forResume(next) {
+    const options = suggestions(next)
+    const choice = choices[JSON.stringify(options)]
+    if (choice && Array.isArray(choice.words)) {
+      const { words } = validate(options, choice.words, choice.customKeywords, next?.profile?.name)
+      if (words.length) {
+        const keywords = options.filter((w) => choice.words.includes(w))
+        return { keywords, customKeywords: words.slice(keywords.length) }
+      }
+    }
+    return { keywords: options, customKeywords: [] }
+  }
+  const { keywords, customKeywords } = forResume(resume)
   const typed = query.trim()
-  const words = typed ? [typed] : keywords
+  const { words, error } = typed
+    ? validate([], [], [typed], name)
+    : validate(suggested, keywords, customKeywords, name)
   const more = prefs.extraCities.filter((c) => c !== '全国')
   const extra = more.length > 3 ? [more.length + ' 个城市'] : [...more]
   if (prefs.extraCities.includes('全国')) extra.push('全国')
@@ -48,24 +76,42 @@ export function useScope(resume, city, query) {
         ? '先搜广深，再搜' + extra.join('、')
         : '广州、深圳'
       : city || '全国'
-  const summary = words.length
-    ? (typed ? '“' + typed + '”' : words.length + ' 个关键词') +
-      ' · ' +
-      cities +
-      ' · 每组最多 ' +
-      prefs.maxPages +
-      ' 页'
-    : '请在下方输入职位关键词'
-  function save(settings, selected) {
+  const summary =
+    error ||
+    (words.length
+      ? (typed ? '“' + typed + '”' : words.length + ' 个关键词') +
+        ' · ' +
+        cities +
+        ' · 每组最多 ' +
+        prefs.maxPages +
+        ' 页'
+      : '请在搜索设置中添加职位词，或在下方输入关键词')
+  function save(settings, selected, customKeywords) {
     setPrefs(settings)
-    const selection = { signature, words: selected }
-    setChoice(selection)
+    const next = { ...choices }
+    if (!customKeywords.length && selected.length === suggested.length) delete next[signature]
+    else next[signature] = { words: selected, customKeywords }
+    setChoices(next)
     try {
       localStorage.setItem(storeKey, JSON.stringify(settings))
-      localStorage.setItem(wordKey, JSON.stringify(selection))
+      if (Object.keys(next).length) localStorage.setItem(wordKey, JSON.stringify(next))
+      else localStorage.removeItem(wordKey)
     } catch {}
   }
-  return { prefs, city, suggested, keywords, typed, summary, save }
+  return {
+    prefs,
+    city,
+    suggested,
+    keywords,
+    customKeywords,
+    typed,
+    words,
+    error,
+    summary,
+    save,
+    forResume,
+    validateTerms: (picked, custom) => validate(suggested, picked, custom, name),
+  }
 }
 
 function Choices({ options, selected, change }) {
@@ -107,20 +153,25 @@ export function ScopeButton({ scope, disabled }) {
 }
 
 function ScopeDialog({ scope, close }) {
-  const { prefs, suggested, keywords, city, typed } = scope
+  const { prefs, suggested, keywords, customKeywords, city, typed } = scope
   const [extraCities, setCities] = useState(prefs.extraCities)
   const [maxPages, setPages] = useState(prefs.maxPages)
   const [selected, setWords] = useState(keywords)
-  const plan = searchPlan({ city, words: typed ? [typed] : selected, extraCities })
+  const [input, setInput] = useState(customKeywords.join('、'))
+  const { words, error } = scope.validateTerms(selected, splitTerms(input))
+  const all = suggested.length === selected.length
+  const plan = searchPlan({ city, words: typed ? scope.words : words, extraCities })
   function reset() {
     setCities(defaults.extraCities)
     setPages(defaults.maxPages)
     setWords(suggested)
+    setInput('')
   }
   function save() {
     scope.save(
       { extraCities, maxPages },
       suggested.filter((w) => selected.includes(w)),
+      words.slice(selected.length),
     )
     close()
   }
@@ -129,21 +180,66 @@ function ScopeDialog({ scope, close }) {
       <div className="modal-body scope">
         <h3>
           <Search />
-          搜索关键词{' '}
-          {typed ? (
-            ''
-          ) : (
-            <small>
-              已选 {selected.length} / {suggested.length}
-            </small>
-          )}
+          搜索关键词
+          <small aria-live="polite">
+            {error ? '请调整关键词' : `去重后 ${words.length} / ${MAX_TERMS} 个`}
+          </small>
         </h3>
-        {typed ? (
-          <p>当前只搜“{typed}”。清空列表上方的搜索框即可使用简历推荐词。</p>
-        ) : suggested.length ? (
-          <Choices options={suggested} selected={selected} change={setWords} />
+        {typed && (
+          <p className="scope-override">
+            {scope.error || `当前只搜“${typed}”。`}
+            清空岗位列表上方的搜索框后，本页的关键词才会生效。
+          </p>
+        )}
+        {suggested.length ? (
+          <>
+            <div className="scope-terms">
+              简历推荐
+              <span>
+                {!all && (
+                  <button className="text" onClick={() => setWords(suggested)}>
+                    全选推荐词
+                  </button>
+                )}
+                {!!selected.length && (
+                  <button className="text" onClick={() => setWords([])}>
+                    取消全选推荐词
+                  </button>
+                )}
+              </span>
+            </div>
+            <Choices options={suggested} selected={selected} change={setWords} />
+          </>
         ) : (
-          <p>未识别到求职方向，请直接在岗位列表上方输入关键词。</p>
+          <p>暂无推荐词，可以直接在下方添加想搜的职位。</p>
+        )}
+        <div className="scope-terms">
+          <label htmlFor="custom-terms">自定义职位词</label>
+          {!!input && (
+            <button className="text" onClick={() => setInput('')}>
+              清空自定义词
+            </button>
+          )}
+        </div>
+        <textarea
+          id="custom-terms"
+          rows={2}
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby="custom-hint custom-error"
+          aria-invalid={!!error}
+          value={input}
+          placeholder="例如 产品助理、数据分析、C++ 开发"
+          onChange={(e) => setInput(e.target.value)}
+        />
+        <p id="custom-hint">
+          {selected.length === MAX_TERMS && !input && '推荐词已选满，添加前请先取消部分推荐词。'}
+          用逗号、顿号或换行分隔，空格保留。请勿填写个人信息。
+        </p>
+        {error && (
+          <p role="alert" id="custom-error">
+            {error}
+          </p>
         )}
         <h3>
           <MapPin />
@@ -186,6 +282,8 @@ function ScopeDialog({ scope, close }) {
               </strong>
               <span>逐页去重并保存到本机</span>
             </>
+          ) : error || scope.error ? (
+            '请检查搜索关键词。'
           ) : (
             '请至少选择一个关键词。'
           )}
@@ -198,7 +296,7 @@ function ScopeDialog({ scope, close }) {
         <button
           className="primary"
           onClick={save}
-          disabled={!!suggested.length && !selected.length}
+          disabled={!!error || (!!suggested.length && !words.length)}
         >
           保存设置
         </button>

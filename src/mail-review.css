@@ -1,0 +1,39 @@
+.mail-review {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #f5d69b;
+  border-radius: 9px;
+  background: #fff8eb;
+  color: #844707;
+  font-size: 13px;
+}
+.mail-review:focus {
+  outline: 2px solid #dd9430;
+  outline-offset: 2px;
+}
+.mail-review strong,
+.mail-review label,
+.mail-review > div {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.mail-review > div {
+  margin-top: 11px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.mail-review label {
+  cursor: pointer;
+  min-height: 28px;
+}
+.mail-review .secondary {
+  font-size: 13px;
+  height: 32px;
+}
+@media (max-width: 380px) {
+  .batch-footer .modal-footer .primary {
+    padding: 0 9px;
+    font-size: 13px;
+  }
+}

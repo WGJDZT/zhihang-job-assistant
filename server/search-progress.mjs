@@ -1,3 +1,5 @@
+import { assertNoName, resolveTerms } from '../shared/job-terms.mjs'
+
 // Only restore a read-only search. Browser sessions, chats, delivery queues
 // and attachment permissions never belong in this file.
 export function toProgress(pilot, task) {
@@ -62,7 +64,10 @@ export function readProgress(store, resume) {
       return null
     // Reconstruct the plan from just the location and term, ignoring arbitrary
     // objects or flags that may have been written by a different version.
-    const items = groups.map(({ city, keyword }) => ({ city, keyword }))
+    const items = groups.map(({ city, keyword }) => ({
+      city,
+      keyword: assertNoName(resolveTerms([], [], [keyword]), resume.profile?.name)[0],
+    }))
     items[cursor].savedPages = savedPages.map((page) => new Set(page))
     return {
       items,

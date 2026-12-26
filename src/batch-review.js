@@ -16,7 +16,7 @@ function companyKey(name) {
 export function reviewBatch(items, records = []) {
   const prior = new Set()
   for (const r of records) {
-    if (!r.status || r.status === 'failed' || r.status === 'closed') continue
+    if (!r.status || (r.status === 'failed' && !r.needsReview) || r.status === 'closed') continue
     const key = companyKey(r.company)
     if (key) prior.add(key)
   }

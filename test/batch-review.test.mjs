@@ -66,6 +66,17 @@ test('跨渠道按公司计算历史，多个同名记录只算一家公司，�
   assert.deepEqual(ids(remainingJobs(jobs, [[...r.recorded]])), [4, 5, 6])
 })
 
+test('回执未明的同名公司计入需复核的投递记录', () => {
+  const result = reviewBatch(
+    [job('a', '甲', 81), job('b', '乙', 79)],
+    [
+      { company: '甲', status: 'failed', needsReview: true },
+      { company: '乙', status: 'failed', needsReview: false },
+    ],
+  )
+  assert.deepEqual([...result.recorded], ['a'])
+})
+
 test('缩减和撤销仅作用于当前选择，全部排除不会自动回补其他岗位', () => {
   const jobs = [job(1, '甲', 80), job(2, '乙', 45), job(3, '甲', 90), job(4, '乙', 68)]
   const records = [

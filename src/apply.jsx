@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Check,
@@ -14,9 +14,12 @@ import {
   TriangleAlert,
   X,
   MessageCircle,
+  RefreshCw,
 } from 'lucide-react'
 import { Modal, api } from './ui'
 import { isBoss } from './boss'
+import { historyTime } from './history-utils'
+import './mail-review.css'
 
 const defaultBody =
   '您好！\n\n我想应聘贵公司的「{title}」岗位。附件是我的个人简历，期待有机会与您进一步交流。\n\n感谢您的时间，祝工作顺利！\n{name}'
@@ -72,7 +75,12 @@ export function Settings({ close, mail, save, resume }) {
         </label>
         <label>
           发件邮箱
-          <input {...field('from')} placeholder="例如 name@163.com" type="email" autoComplete="off" />
+          <input
+            {...field('from')}
+            placeholder="例如 name@163.com"
+            type="email"
+            autoComplete="off"
+          />
         </label>
         <label>
           SMTP 授权码
@@ -94,7 +102,9 @@ export function Settings({ close, mail, save, resume }) {
           邮件正文模板
           <textarea {...field('body')} maxLength={6000} rows={6} />
         </label>
-        <small>可用变量为 {'{title}、{company}、{city}、{name}'}。每个岗位会生成一封独立邮件。</small>
+        <small>
+          可用变量为 {'{title}、{company}、{city}、{name}'}。每个岗位会生成一封独立邮件。
+        </small>
         {error && (
           <div className="error" role="alert">
             {error}
@@ -200,29 +210,118 @@ function BossItem({ job, profile, submitted, busy, manual, remove }) {
   )
 }
 
+function MailReview({ record, only, busy, checked, change, markSent, focusRef }) {
+  return (
+    <div className="mail-review" ref={focusRef} tabIndex={-1}>
+      <strong>
+        <TriangleAlert /> 上次发送结果待核对
+      </strong>
+      <p>
+        {historyTime(record.at)} · {record.email} · {record.filename}
+      </p>
+      <p>请核对上次使用的邮箱。部分邮箱不会保存 SMTP 发件副本，找不到记录时请先向服务商确认。</p>
+      {only && <p>岗位、收件人或简历已变动，本次仅可更新发件记录。</p>}
+      <div>
+        <button className="secondary mini" onClick={markSent} disabled={busy || checked}>
+          <Check /> 已发出，仅更新记录
+        </button>
+        {!only && (
+          <label>
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(e) => change(e.target.checked)}
+              disabled={busy}
+            />
+            已核实未发出，允许重试
+          </label>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function Batch({ jobs, resume, close, mail, configure, onRecord, records, automate }) {
   const [items, setItems] = useState(jobs)
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [finished, setFinished] = useState(false)
   const [checked, setChecked] = useState(false)
-  const sent = (j) => records[j.id] && records[j.id].status !== 'failed'
+  const [reviewed, setReviewed] = useState({})
+  const [syncId, setSyncId] = useState('')
+  const reviewRef = useRef(null)
+  const sent = (j) => records[j.id] && !['pending', 'failed'].includes(records[j.id].status)
+  const review = (j) => records[j.id]?.needsReview && records[j.id].status === 'failed'
+  const reviewOnly = (j) =>
+    !resume || j.reviewOnly || (review(j) && records[j.id].email !== j.email)
+  const reviewedUnsent = (j) =>
+    !!records[j.id]?.reviewId && reviewed[j.id] === records[j.id].reviewId && !reviewOnly(j)
   const direct = items.filter((j) => j.email),
     web = items.filter((j) => !j.email && !isBoss(j)),
     boss = items.filter(isBoss)
-  const pending = direct.filter((j) => !sent(j))
-  const duplicated = pending.some(
-    (j, i) => pending.findIndex((t) => t.email.toLowerCase() === j.email.toLowerCase()) !== i,
-  )
+  const waiting = syncId || direct.find((j) => records[j.id]?.status === 'pending')?.id
+  const pending = direct.filter((j) => !sent(j) && !reviewOnly(j))
+  const unresolved = direct.filter((j) => review(j) && !reviewedUnsent(j))
+  const duplicated = new Set(pending.map((j) => j.email.toLowerCase())).size < pending.length
   const configured = !!mail.from
   const [edits, setEdits] = useState({})
   const messages = (j) => edits[j.id] || draft(j, mail)
-  async function apply() {
-    if (!configured) return configure()
-    if (!checked && (resume.warning || duplicated)) return setError('请先核对附件和收件人，再勾选确认。')
+  // An HTTP failure can hide a completed SMTP request. Reconcile using a read
+  // before offering another send, and never continue the batch automatically.
+  async function syncRecord(id, cause) {
+    setBusy(id)
+    setSyncId(id)
+    try {
+      const state = await api('state')
+      const rec = state.records.find((r) => r.id === id)
+      if (rec?.status === 'pending') return setError('上一封邮件仍在处理中，请稍后同步发送结果。')
+      setSyncId('')
+      if (rec) onRecord(rec)
+      if (rec?.status === 'sent') {
+        setError('记录已更新，这封邮件已发送。其余邮件需再次确认后发送。')
+      } else {
+        const reason =
+          cause instanceof TypeError || cause instanceof SyntaxError ? '' : cause?.message
+        setError(reason || rec?.note || '未找到发件记录，请核对邮箱后再继续。')
+      }
+    } catch {
+      setError('与本机服务断开，已暂停发送。恢复连接后请同步发送结果。')
+    } finally {
+      setBusy('')
+    }
+  }
+  async function markSent(rec) {
+    setBusy(rec.id)
     setError('')
     try {
+      const result = await api('apply', {
+        id: rec.id,
+        recipient: rec.email,
+        reviewId: rec.reviewId,
+        confirm: 'mail-already-sent',
+      })
+      if (result?.id !== rec.id || result.status !== 'sent') return await syncRecord(rec.id)
+      onRecord(result)
+    } catch (e) {
+      await syncRecord(rec.id, e)
+    } finally {
+      setBusy('')
+    }
+  }
+  async function apply() {
+    if (waiting) return syncRecord(waiting)
+    if (unresolved.length) {
+      reviewRef.current?.focus()
+      return setError('请核对上次发件结果，也可移出待核对的岗位后继续。')
+    }
+    if (!configured) return configure()
+    if (!checked && (resume.warning || duplicated))
+      return setError('请先核对附件和收件人，再勾选确认。')
+    setError('')
+    let currentId
+    try {
       for (const j of pending) {
+        currentId = j.id
         setBusy(j.id)
         const result = await api('apply', {
           version: resume.version,
@@ -232,7 +331,11 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
           displayName: mail.displayName,
           ...messages(j),
           confirm: 'send-with-resume',
+          ...(review(j) && { reviewId: records[j.id].reviewId, reviewedUnsent: true }),
         })
+        if (result?.id !== j.id || !['sent', 'failed'].includes(result.status)) {
+          return await syncRecord(j.id)
+        }
         onRecord(result)
         if (result.status === 'failed') {
           setError('已暂停后续发送。' + result.note)
@@ -241,7 +344,7 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
       }
       setFinished(true)
     } catch (e) {
-      setError(e.message + ' 请先核实发件记录，再继续投递。')
+      await syncRecord(currentId, e)
     } finally {
       setBusy('')
     }
@@ -250,7 +353,9 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
     setBusy(j.id)
     setError('')
     try {
-      onRecord(await api('apply', { version: resume.version, id: j.id, confirm: 'submitted-on-site' }))
+      onRecord(
+        await api('apply', { version: resume.version, id: j.id, confirm: 'submitted-on-site' }),
+      )
     } catch (e) {
       setError(e.message)
     } finally {
@@ -266,6 +371,7 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
       onClick={() => {
         setItems(items.filter((t) => t.id !== j.id))
         setChecked(false)
+        setError('')
       }}
     >
       <X />
@@ -274,26 +380,30 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
   return (
     <Modal
       title={
-        finished
-          ? '投递结果'
-          : boss.length && !direct.length && !web.length
-            ? 'BOSS 直聘投递清单'
-            : '确认投递'
+        !resume || items.some((j) => j.reviewOnly)
+          ? '核对发件记录'
+          : finished
+            ? '投递结果'
+            : boss.length && !direct.length && !web.length
+              ? 'BOSS 直聘投递清单'
+              : '确认投递'
       }
       close={close}
       locked={!!busy}
       wide
     >
       <div className="modal-body batch">
-        <div className="attach">
-          <FileText />
-          <strong>{resume.filename}</strong>
-          <small>已选 {items.length} 个岗位</small>
-        </div>
+        {resume && !items.every((j) => reviewOnly(j)) && (
+          <div className="attach">
+            <FileText />
+            <strong>{resume.filename}</strong>
+            <small>已选 {items.length} 个岗位</small>
+          </div>
+        )}
         {finished && (
           <div className="notice success">
             <CheckCircle2 />
-            {direct.filter(sent).length} 封邮件已被发件服务器接受。
+            已确认发送 {direct.filter(sent).length} 封邮件。
             {web.length + boss.length ? '其他岗位仍需在原站提交。' : ''}
           </div>
         )}
@@ -348,11 +458,27 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
                     </span>
                   ) : busy === j.id ? (
                     <LoaderCircle className="spin" />
+                  ) : waiting === j.id ? (
+                    <span>等待回执</span>
                   ) : (
                     remove(j)
                   )}
                 </div>
-                {configured && !sent(j) && (
+                {review(j) && (
+                  <MailReview
+                    record={records[j.id]}
+                    only={reviewOnly(j)}
+                    busy={!!busy || !!waiting}
+                    checked={reviewedUnsent(j)}
+                    change={(value) => {
+                      setReviewed({ ...reviewed, [j.id]: value ? records[j.id].reviewId : null })
+                      setError('')
+                    }}
+                    markSent={() => markSent(records[j.id])}
+                    focusRef={unresolved[0]?.id === j.id ? reviewRef : null}
+                  />
+                )}
+                {configured && !sent(j) && !reviewOnly(j) && (
                   <details>
                     <summary>预览或修改邮件</summary>
                     <div className="form">
@@ -363,7 +489,10 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
                           disabled={!!busy}
                           value={messages(j).subject}
                           onChange={(e) =>
-                            setEdits({ ...edits, [j.id]: { ...messages(j), subject: e.target.value } })
+                            setEdits({
+                              ...edits,
+                              [j.id]: { ...messages(j), subject: e.target.value },
+                            })
                           }
                         />
                       </label>
@@ -486,14 +615,26 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
           <button className="secondary" onClick={close} disabled={!!busy}>
             {pending.length ? '返回' : items.some((j) => !sent(j)) ? '返回列表' : '完成'}
           </button>
-          {pending.length > 0 && (
+          {(waiting || pending.length > 0) && (
             <button disabled={!!busy} className="primary" onClick={apply}>
-              {busy ? <LoaderCircle className="spin" /> : <Send />}
+              {busy ? (
+                <LoaderCircle className="spin" />
+              ) : waiting ? (
+                <RefreshCw />
+              ) : unresolved.length ? (
+                <ShieldCheck />
+              ) : (
+                <Send />
+              )}
               {busy
                 ? '正在处理…'
-                : configured
-                  ? '确认发送 ' + pending.length + ' 封邮件'
-                  : '设置发件邮箱'}
+                : waiting
+                  ? '同步发送结果'
+                  : unresolved.length
+                    ? '核对发件记录（' + unresolved.length + '）'
+                    : configured
+                      ? '确认发送 ' + pending.length + ' 封邮件'
+                      : '设置发件邮箱'}
             </button>
           )}
         </div>

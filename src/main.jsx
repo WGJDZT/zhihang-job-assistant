@@ -18,6 +18,7 @@ import {
   Info,
   LoaderCircle,
   ArrowUpRight,
+  TriangleAlert,
   Plus,
 } from 'lucide-react'
 import {
@@ -120,6 +121,7 @@ function App() {
   }
   async function start(action) {
     try {
+      if (scope.error && (action === 'connect' || action === 'search')) return notice(scope.error)
       if (
         await pilot.command(
           action,
@@ -130,6 +132,7 @@ function App() {
                 query: query.trim(),
                 ...scope.prefs,
                 keywords: scope.keywords,
+                customKeywords: scope.customKeywords,
               },
         )
       ) {
@@ -235,7 +238,12 @@ function App() {
         setMode('boss')
         toggleLive(true)
         pilot
-          .command('search', { version: s.resume.version, city: prefer, ...scope.prefs })
+          .command('search', {
+            version: s.resume.version,
+            city: prefer,
+            ...scope.prefs,
+            ...scope.forResume(s.resume),
+          })
           .catch((e) => notice(e.message))
       }
     } else notice('已移除简历')
@@ -258,7 +266,7 @@ function App() {
     )
   const { jobs, records, pins } = state
   const byId = Object.fromEntries(records.map((r) => [r.id, r]))
-  const done = (j) => byId[j.id] && byId[j.id].status !== 'failed'
+  const done = (j) => byId[j.id] && (byId[j.id].status !== 'failed' || byId[j.id].needsReview)
   const cities = [
     [prefer, prefer],
     ['', '全部城市'],
@@ -266,27 +274,41 @@ function App() {
       .filter((c) => c && c !== '未注明' && c.length <= 8)
       .map((c) => [c, c]),
   ]
-  const sessionJobs = new Set(
-    (fresh && mode === 'boss' ? pilot.info?.newIds : pilot.info?.ids) || [],
-  )
+  const sessionJobs = new Set(pilot.info?.ids || [])
+  const newJobs = fresh && mode === 'boss' ? new Set(pilot.info?.newIds || []) : null
   const activeList = onlyLive && pilot.info?.searched && tab === 0
+  const hidden = new Map()
+  const exclude = (reason) => {
+    hidden.set(reason, (hidden.get(reason) || 0) + 1)
+    return false
+  }
   const fits = preferenceTest(prefs)
+  const bossFits = preferenceTest(prefs, exclude)
   const localQuery = compact(query.trim())
   const savedIds = new Set(pins)
-  const pool = jobs.filter(
-    (j) =>
-      (!activeList || !isBoss(j) || sessionJobs.has(j.id)) &&
-      (tab === 1
-        ? savedIds.has(j.id)
-        : (j.score >= prefs.minimum ||
-            (!activeList && j.addedAt && !j.fromSearch && prefs.minimum === 40)) &&
-          fits(j, done(j))) &&
-      (!city || city === prefer || j.city.includes(city)) &&
-      (!localQuery ||
-        compact([j.title, j.company, j.city, ...j.matched, ...(j.tags || [])].join(' ')).includes(
-          localQuery,
-        )),
-  )
+  const pool = jobs.filter((j) => {
+    const boss = isBoss(j)
+    if (activeList && boss && !sessionJobs.has(j.id)) return false
+    if (activeList && boss && newJobs && !newJobs.has(j.id)) return exclude('非新增')
+    if (tab === 1 && !savedIds.has(j.id)) return false
+    const explain = tab === 0 && mode === 'boss' && boss
+    if (city && city !== prefer && !j.city.includes(city)) return explain && exclude('工作城市')
+    if (
+      localQuery &&
+      !compact([j.title, j.company, j.city, ...j.matched, ...(j.tags || [])].join(' ')).includes(
+        localQuery,
+      )
+    )
+      return explain && exclude('搜索词')
+    if (tab === 1) return true
+    if (!(explain ? bossFits : fits)(j, done(j))) return false
+    if (
+      j.score >= prefs.minimum ||
+      (!activeList && j.addedAt && !j.fromSearch && prefs.minimum === 40)
+    )
+      return true
+    return explain && exclude('minimum')
+  })
   const visible = pool
     .filter((j) => !mode || mode === channel(j))
     .sort(
@@ -314,8 +336,11 @@ function App() {
     m = chosen.filter((j) => j.email).length,
     b = chosen.filter(isBoss).length
   const all = n > 0 && n === options.length
+  function selectFirst(count) {
+    setSelected(options.slice(0, count).map((j) => j.id))
+  }
   function selectAll(v) {
-    setSelected(v ? options.map((j) => j.id) : [])
+    selectFirst(v ? options.length : 0)
   }
   function changeFilter(fn, v) {
     setSelected([])
@@ -382,9 +407,10 @@ function App() {
   )
   function record(rec) {
     setState((s) => ({ ...s, records: [rec, ...s.records.filter((r) => r.id !== rec.id)] }))
-    if (rec.status !== 'failed') choose(rec, false)
+    if (rec.status !== 'failed' || rec.needsReview) choose(rec, false)
   }
   const detail = (j) => setModal({ type: 'detail', job: j })
+  const searchLabel = tab === 1 ? '筛选收藏' : '联网搜索'
   return (
     <>
       <header>
@@ -430,6 +456,8 @@ function App() {
             back={() => go(0)}
             retry={(r) => {
               const j = jobs.find((a) => r.id === a.id)
+              if (r.needsReview && (!resume || !j?.email || j.email !== r.email))
+                return apply([{ ...r, reviewOnly: true }])
               j ? apply([j]) : notice('当前简历或岗位不可用，请先重新匹配。')
             }}
           />
@@ -477,19 +505,20 @@ function App() {
                       className="search"
                       onSubmit={(e) => {
                         e.preventDefault()
+                        if (tab === 1) return
                         mode === 'boss'
                           ? start(pilot.info.connected ? 'search' : 'connect')
                           : search(resume, city, query.trim(), true)
                       }}
                     >
-                      <button title="联网搜索" aria-label="联网搜索">
+                      <button title={searchLabel} aria-label={searchLabel}>
                         <Search />
                       </button>
                       <input
                         type="search"
                         aria-label="搜索岗位或公司"
                         value={query}
-                        placeholder="搜索岗位或公司"
+                        placeholder={tab === 1 ? '在收藏中搜索' : '搜索岗位或公司'}
                         maxLength={40}
                         onChange={(e) => changeFilter(setQuery, e.target.value)}
                       />
@@ -549,6 +578,7 @@ function App() {
                   {tab === 0 && (
                     <JobFilters
                       prefs={prefs}
+                      hidden={hidden}
                       change={changePrefs}
                       mode={mode}
                       fresh={fresh}
@@ -590,9 +620,20 @@ function App() {
                       <div className="job-line">
                         <Company name={j.company} />
                         <div>
-                          <button className="job-title" title={j.title}>
-                            {j.title}
-                          </button>
+                          <div className="role-line">
+                            <button className="job-title" title={j.title}>
+                              {j.title}
+                            </button>
+                            {!!j.blockers?.length && (
+                              <span
+                                className="fit-flag"
+                                title={j.blockers.join('、')}
+                                aria-label={'门槛不符，' + j.blockers.join('、')}
+                              >
+                                <TriangleAlert />
+                              </span>
+                            )}
+                          </div>
                           <p title={j.company}>{j.company}</p>
                         </div>
                       </div>
@@ -652,7 +693,7 @@ function App() {
                       <Empty
                         title="没有符合条件的岗位"
                         detail={
-                          query
+                          query && !tab
                             ? '按回车联网搜索这个关键词，或调整筛选条件。'
                             : '尝试更换城市、投递方式或搜索关键词。'
                         }
@@ -684,6 +725,26 @@ function App() {
                       {selectBox()}
                       <span>全选{options.length > 0 ? ' (' + options.length + ')' : ''}</span>
                     </label>
+                    {options.length > 3 && (
+                      <select
+                        className="pick-top"
+                        aria-label="按当前排序批量勾选"
+                        title="按当前排序替换已有勾选，仍需确认后才会投递"
+                        value=""
+                        onChange={(e) => selectFirst(Number(e.target.value))}
+                      >
+                        <option value="" disabled>
+                          选前几名
+                        </option>
+                        {[3, 5, 10, 20, 50]
+                          .filter((v) => v < options.length)
+                          .map((v) => (
+                            <option key={v} value={v}>
+                              选前 {v} 个
+                            </option>
+                          ))}
+                      </select>
+                    )}
                     <span className="line" />
                     <span className="num">
                       已选 <b>{n}</b> 个岗位
@@ -726,7 +787,7 @@ function App() {
         <Modal title="岗位来源与评分说明" close={close}>
           <div className="modal-body">
             <h3>BOSS 直聘搜索词</h3>
-            <p>{query.trim() || scope.keywords.join('、') || '请先输入关键词'}</p>
+            <p>{scope.error || scope.words.join('、') || '请先输入关键词'}</p>
             <h3>其他渠道搜索词</h3>
             <p>{status?.keys?.join('、') || '尚未联网搜索'}</p>
             <h3>岗位来源</h3>
@@ -748,12 +809,24 @@ function App() {
               分。广州、深圳均有城市加分。默认推荐 40 分及以上岗位，同分优先显示 BOSS
               直聘岗位。点开职位可查看每项得分，匹配分不能预测录用概率。
             </p>
-            <p>全选覆盖所有筛选结果，包括尚未展开的岗位，自动跳过已投递的岗位。</p>
+            <p>
+              三角图标表示简历与职位的明确要求可能有差距，可在详情中核对。勾选“隐藏门槛不符”仍会保留资料不足的岗位。
+            </p>
+            <p>
+              全选和按排名勾选均包含尚未展开的岗位，跳过已有投递、正在处理及待核对发件的岗位。批量勾选将替换当前选择。
+            </p>
           </div>
         </Modal>
       )}
       {modal?.type === 'boss' && (
-        <BossSearch resume={resume} city={city} query={query} close={close} added={added} />
+        <BossSearch
+          resume={resume}
+          city={city}
+          query={query}
+          words={[...scope.keywords, ...scope.customKeywords]}
+          close={close}
+          added={added}
+        />
       )}
       {modal?.type === 'upload' && <Import close={close} accept={changeResume} />}
       {modal?.type === 'profile' && (

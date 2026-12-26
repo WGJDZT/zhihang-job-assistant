@@ -27,9 +27,51 @@
 .scope p {
   font-size: 13px;
 }
+.scope-terms {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 13px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.scope-terms span {
+  display: flex;
+  gap: 12px;
+}
+.scope-terms button {
+  font-weight: 400;
+  min-height: 28px;
+}
+.scope textarea {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  resize: vertical;
+  padding: 9px 12px;
+  border: 1px solid #dce4ee;
+  border-radius: 8px;
+}
+.scope textarea:focus {
+  outline: 2px solid #008b8533;
+  border-color: #008b85;
+}
+.scope textarea[aria-invalid='true'] {
+  border-color: #c34b37;
+}
+.scope [role='alert'] {
+  color: #ac3522;
+}
+.scope .scope-override {
+  color: #8a4b0b;
+  background: #fff7e8;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
 .scope-chips {
   flex-wrap: wrap;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .scope-chips button,
 .scope select {
@@ -130,6 +172,12 @@
   }
 }
 @media (max-width: 540px) {
+  .scope-terms button {
+    min-height: 34px;
+  }
+  .scope textarea {
+    font-size: 16px;
+  }
   .scope-chips {
     gap: 6px;
   }

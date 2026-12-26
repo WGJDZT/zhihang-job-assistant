@@ -1,3 +1,6 @@
+import { assertNoName, resolveTerms } from '../shared/job-terms.mjs'
+import { InputError } from './resume.mjs'
+
 // Keys correspond to the directions identified by analyzeResume. These terms
 // broaden searches only. They are not treated as skills or scoring evidence.
 const related = new Map([
@@ -56,4 +59,16 @@ export function expandKeywords(profile) {
   const role = profile.role || (appProfile && 'AI应用工程师')
   related.get(role)?.split(' ').forEach(add)
   return [...terms.values()]
+}
+
+export function searchTerms(profile, { query = '', keywords, customKeywords }) {
+  if (typeof query !== 'string') throw new InputError('请输入简短的职位词。')
+  try {
+    const words = query.trim()
+      ? resolveTerms([], [], [query])
+      : resolveTerms(expandKeywords(profile), keywords, customKeywords)
+    return assertNoName(words, profile.name)
+  } catch (error) {
+    throw new InputError(error.message)
+  }
 }

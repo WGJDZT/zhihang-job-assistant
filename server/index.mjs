@@ -6,13 +6,21 @@ import { basename, extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readResume, InputError, limit, assertInput } from './resume.mjs'
 import { analyzeResume, matchJob } from './match.mjs'
-import { createMailer, deliver, describeError, isAddress } from './delivery.mjs'
+import {
+  assertMailReview,
+  createMailer,
+  deliver,
+  describeError,
+  isAddress,
+  mailFailure,
+  restoreMailReview,
+} from './delivery.mjs'
 import { fetchLiveJobs } from './live.mjs'
 import { fetchMailJobs, mailEntries } from './mailjobs.mjs'
 import { importBoss } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
 import { createBossLibrary } from './boss-library.mjs'
-import { expandKeywords } from './expand-keywords.mjs'
+import { expandKeywords, searchTerms } from './expand-keywords.mjs'
 import { createLaunchGuard } from './launch-service.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url)),
@@ -126,12 +134,9 @@ const inFlight = new Map()
 async function refresh({ city = '', version, query = '' }) {
   requireVersion(version)
   assertInput(typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city), '城市名称无效。')
-  assertInput(
-    typeof query === 'string' && query.length <= 40 && !/[@\r\n]|\d{6}/.test(query),
-    '请输入简短的职位关键词，请勿填写个人信息。',
-  )
+  assertInput(typeof query === 'string', '请输入简短的职位关键词。')
   const keywords = query.trim()
-    ? [query.trim()]
+    ? searchTerms(active.profile, { query })
     : active.profile.keywords.filter((k) => k.length <= 24 && !/@|\d{5}/.test(k))
   const key = JSON.stringify([city, keywords])
   if (!keywords.length) return { jobs: localJobs(city), sources: [], noKeywords: true }
@@ -184,7 +189,13 @@ async function refresh({ city = '', version, query = '' }) {
   return { ...info, jobs: localJobs(city) }
 }
 
-function record(job, status, note = '') {
+function saveRecord(rec) {
+  const other = records.filter((r) => r.id !== rec.id)
+  save('history.json', [rec, ...other])
+  records.splice(0, records.length, rec, ...other)
+  return rec
+}
+function record(job, status, note = '', details = {}) {
   const rec = {
     id: job.id,
     title: job.title,
@@ -197,25 +208,31 @@ function record(job, status, note = '') {
     source: job.source,
     at: Date.now(),
     filename: active.filename,
+    ...details,
   }
-  const other = records.filter((r) => r.id !== job.id)
-  save('history.json', [rec, ...other])
-  records.splice(0, records.length, rec, ...other)
+  return saveRecord(rec)
+}
+function notifyTabs(rec) {
+  pilot.changed([], true)
   return rec
 }
 async function apply(input) {
   const { version, id, mail, displayName, subject, body, confirm, recipient } = input
+  const prior = records.find((r) => r.id === id)
+  if (assertMailReview(prior, input)) {
+    // Resolving a past attempt must work after the listing expires or the CV changes.
+    const { reviewId, needsReview, ...original } = prior
+    return notifyTabs(
+      saveRecord({ ...original, status: 'sent', note: '已核对发件记录，本次未重发。' }),
+    )
+  }
   requireVersion(version)
   const job = catalog.get(id)
   assertInput(valid(job), '未找到岗位或岗位已过期。')
   assertInput(job.source !== 'BOSS 直聘' || !pilot.locked, 'BOSS 任务进行中，请先结束任务。')
-  assertInput(
-    !records.some((r) => r.id === id && r.status !== 'failed'),
-    '此岗位已投递或正在发送，请勿重复提交。',
-  )
   if (confirm === 'submitted-on-site') {
     assertInput(!job.email, '此岗位支持邮箱直投。')
-    return record(job, 'manual')
+    return notifyTabs(record(job, 'manual'))
   }
   assertInput(
     confirm === 'send-with-resume' && recipient === job.email && isAddress(job.email),
@@ -223,15 +240,15 @@ async function apply(input) {
   )
   const mailer = createMailer(mail)
   const current = active
-  record(job, 'pending')
+  notifyTabs(record(job, 'pending'))
   try {
     await deliver({ mailer, from: mail.from, displayName, job, resume: current, subject, body })
   } catch (e) {
-    return record(job, 'failed', describeError(e))
+    return notifyTabs(record(job, 'failed', describeError(e), mailFailure(e)))
   } finally {
     mailer.close()
   }
-  return record(job, 'sent')
+  return notifyTabs(record(job, 'sent'))
 }
 const pilot = new BossPilot({
   getResume: () => active,
@@ -285,8 +302,8 @@ async function api(req, path, params) {
     const data = await readBody(req, limit)
     const file = makeResume(await readResume(filename, data))
     assertInput(!pilot.locked, '请先结束 BOSS 任务和附件自动检查，再更换简历。')
-    pilot.clearResults()
     assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
+    pilot.clearResults()
     save('resume.json', { filename: file.filename, base64: data.toString('base64') })
     active = file
     return state()
@@ -320,8 +337,8 @@ async function api(req, path, params) {
     case '/api/resume/remove':
       requireVersion(input.version)
       assertInput(!pilot.locked, '请先结束 BOSS 任务和附件自动检查，再移除简历。')
-      pilot.clearResults()
       assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
+      pilot.clearResults()
       save('resume.json', null)
       active = null
       return state()
@@ -331,7 +348,7 @@ async function api(req, path, params) {
         await client.verify()
         return { ok: true }
       } catch (e) {
-        throw new InputError(describeError(e))
+        throw new InputError(describeError(e, true))
       } finally {
         client.close()
       }
@@ -342,14 +359,16 @@ async function api(req, path, params) {
       throw new InputError('接口不存在。')
   }
 }
-for (const rec of records)
-  if (rec.status === 'pending') {
-    rec.status = 'failed'
-    rec.note = '上次发送中断，请先检查发件箱再决定是否重试。'
-  } else if (['opening', 'sendingResume'].includes(rec.status)) {
+let recovered = false
+for (const rec of records) {
+  if (restoreMailReview(rec)) recovered = true
+  else if (['opening', 'sendingResume'].includes(rec.status)) {
     rec.status = 'review'
     rec.note = '上次操作中断，请在 BOSS 直聘核对。为防重复发送，不会自动重试。'
+    recovered = true
   }
+}
+if (recovered) save('history.json', records)
 const mime = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css',

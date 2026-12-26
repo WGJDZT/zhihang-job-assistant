@@ -421,6 +421,9 @@ summary {
   }
 }
 @media (max-width: 1060px) {
+  .bottom {
+    gap: 13px;
+  }
   .banner {
     padding: 24px 28px;
     gap: 24px;
@@ -893,6 +896,20 @@ summary {
   }
 }
 @media (max-width: 460px) {
+  .bottom .num,
+  .bottom .apply svg {
+    display: none;
+  }
+  .bottom .pick-top {
+    font-size: 12px;
+    width: 80px;
+    padding-inline: 2px;
+  }
+  .bottom .apply {
+    min-width: 0;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
   .banner:after {
     background-size: 285px auto;
     background-position: right -65px bottom 0;

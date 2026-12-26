@@ -2,10 +2,18 @@ import React, { useState } from 'react'
 import { ExternalLink, Plus, Info } from 'lucide-react'
 import { Modal, api } from './ui'
 import { bossSearchUrl } from '../server/boss.mjs'
+import { assertNoName, resolveTerms } from '../shared/job-terms.mjs'
 
 export const isBoss = (j) => j.source === 'BOSS 直聘'
-export function BossSearch({ resume, city, query, close, added }) {
-  const [term, setTerm] = useState(query || resume.profile.keywords[0] || '')
+export function BossSearch({ resume, city, query, words, close, added }) {
+  const [term, setTerm] = useState(query || words[0] || resume.profile.keywords[0] || '')
+  let keyword = ''
+  let warning = ''
+  try {
+    if (term.trim()) keyword = assertNoName(resolveTerms([], [], [term]), resume.profile.name)[0]
+  } catch (e) {
+    warning = e.message
+  }
   const [info, setInfo] = useState({
     url: '',
     title: '',
@@ -48,26 +56,32 @@ export function BossSearch({ resume, city, query, close, added }) {
           />
         </label>
         <div className="words">
-          {(resume.bossKeywords || resume.profile.keywords).map((k) => (
+          {words.map((k) => (
             <button key={k} onClick={() => setTerm(k)}>
               {k}
             </button>
           ))}
         </div>
-        <div className="searchlinks">
-          {cities.map((c) => (
-            <a
-              className="secondary"
-              key={c}
-              href={bossSearchUrl(term, c)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              {c}职位
-              <ExternalLink />
-            </a>
-          ))}
-        </div>
+        {warning ? (
+          <p className="error" role="alert">
+            {warning}
+          </p>
+        ) : (
+          <div className="searchlinks">
+            {cities.map((c) => (
+              <a
+                className="secondary"
+                key={c}
+                href={bossSearchUrl(keyword, c)}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {c}职位
+                <ExternalLink />
+              </a>
+            ))}
+          </div>
+        )}
         <h3>添加职位并评分</h3>
         <label>
           职位详情链接

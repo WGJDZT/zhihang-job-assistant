@@ -385,6 +385,13 @@ export function Star({ active, toggle }) {
   )
 }
 export function Channel({ job, record }) {
+  if (record?.needsReview)
+    return (
+      <span className="channel review-mail">
+        <TriangleAlert />
+        核对发件
+      </span>
+    )
   if (record && record.status !== 'failed')
     return (
       <span className="channel done">
@@ -441,6 +448,18 @@ export function Detail({ job: j, record, close, apply, pinned, pin }) {
               <span key={v}>{v}</span>
             ))}
         </div>
+        {!!j.blockers?.length && (
+          <div className="notice warn">
+            <TriangleAlert />
+            <span>门槛可能不符 · {j.blockers.join('、')}。请核对职位原文和简历信息。</span>
+          </div>
+        )}
+        {!!j.cautions?.length && (
+          <div className="notice">
+            <Info />
+            <span>{j.cautions.join('、')}。已保留此岗位，请结合原文判断。</span>
+          </div>
+        )}
         <div className="analysis">
           <div className="scoreblock">
             <Score job={j} />
@@ -506,7 +525,7 @@ export function Detail({ job: j, record, close, apply, pinned, pin }) {
           ) : j.email ? (
             <>
               <Send />
-              投递简历
+              {record?.needsReview ? '核对发件' : '投递简历'}
             </>
           ) : boss ? (
             <>

@@ -129,7 +129,7 @@ export function History({ records, retry, back, checkResumes }) {
               )}
               {r.status === 'failed' && (
                 <button className="text" onClick={() => retry(r)}>
-                  重试
+                  {r.needsReview ? '核对发件' : '重试'}
                 </button>
               )}
             </div>

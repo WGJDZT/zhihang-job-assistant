@@ -731,7 +731,22 @@ input[type='checkbox']:disabled {
   max-width: 100%;
   text-align: left;
 }
+.role-line,
+.fit-flag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fit-flag,
+.channel.review-mail {
+  color: #a65b0d;
+}
+.fit-flag svg {
+  width: 16px;
+  height: 16px;
+}
 .job-title {
+  min-width: 0;
   font-size: 16px;
   font-weight: 600;
   line-height: 1.55;
@@ -902,6 +917,15 @@ footer {
   gap: 23px;
   padding: 0 2px 0 24px;
   color: #43516b;
+}
+.pick-top {
+  border: 1px solid #d5e2f5;
+  border-radius: 7px;
+  font-size: 13px;
+  color: #265ebf;
+  background: #f6faff;
+  cursor: pointer;
+  padding: 6px 5px;
 }
 .bottom label,
 .batch-footer label {

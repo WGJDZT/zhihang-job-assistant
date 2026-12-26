@@ -19,7 +19,7 @@ export function persistPrefs(value) {
   } catch {}
   return clean
 }
-export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount }) {
+export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount, hidden }) {
   const [open, setOpen] = useState(false)
   const active = fresh || Object.keys(standard).some((k) => prefs[k] !== standard[k])
   function input(key, options, label, show) {
@@ -52,6 +52,14 @@ export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount }) {
           onChange={(e) => change({ ...prefs, pending: e.target.checked })}
         />
         仅未投递
+      </label>
+      <label className="jl-check" title="按简历与职位要求比较，保留信息不足、需要核实的岗位">
+        <input
+          type="checkbox"
+          checked={prefs.hideBlocked}
+          onChange={(e) => change({ ...prefs, hideBlocked: e.target.checked })}
+        />
+        隐藏门槛不符
       </label>
       {newCount != null && (
         <label className="jl-check">
@@ -90,6 +98,21 @@ export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount }) {
             <button title={prefs.block} onClick={() => change({ ...prefs, block: '' })}>
               <span>已排除 {prefs.block}</span>
               <X />
+            </button>
+          )}
+        </div>
+      )}
+      {mode === 'boss' && hidden.size > 0 && (
+        <div className="jl-summary" title="同一岗位只按首个不符合的条件统计">
+          <span>已隐藏 {[...hidden.values()].reduce((a, b) => a + b, 0)} 个</span>
+          {[...hidden].map(([reason, count]) => (
+            <span key={reason}>
+              {reason === 'minimum' ? '低于 ' + prefs.minimum + ' 分' : reason} {count} 个
+            </span>
+          ))}
+          {hidden.has('minimum') && (
+            <button className="text" onClick={() => change({ ...prefs, minimum: 0 })}>
+              最低分改为不限
             </button>
           )}
         </div>

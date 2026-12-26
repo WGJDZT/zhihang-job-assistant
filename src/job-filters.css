@@ -79,6 +79,22 @@
   width: 13px;
   height: 13px;
 }
+.jl-summary {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: #596f8d;
+}
+.jl-summary span:first-child {
+  color: #324b68;
+  font-weight: 500;
+}
+.jl-summary button {
+  font-size: inherit;
+}
 .pilot-sub.recovery {
   color: #94540b;
 }
