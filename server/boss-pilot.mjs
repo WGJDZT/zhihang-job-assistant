@@ -192,7 +192,12 @@ export class BossPilot {
       this.task = null
       this.resetWatch()
       this.loggedIn = false
-      await this.window.close()
+      this.running = true
+      try {
+        await this.window.close()
+      } finally {
+        this.running = false
+      }
       this.setPhase('offline', '已断开专用浏览器。')
       return this.status()
     }

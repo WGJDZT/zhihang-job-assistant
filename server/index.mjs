@@ -1,8 +1,8 @@
 import { createServer } from 'node:http'
-import { readFileSync, existsSync, mkdirSync, writeFileSync, renameSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { createHash, randomUUID } from 'node:crypto'
-import { basename, extname, join, resolve, sep } from 'node:path'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readResume, InputError, limit, assertInput } from './resume.mjs'
 import { analyzeResume, matchJob } from './match.mjs'
@@ -21,43 +21,81 @@ import { importBoss } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
 import { createBossLibrary } from './boss-library.mjs'
 import { expandKeywords, searchTerms } from './expand-keywords.mjs'
-import { createLaunchGuard } from './launch-service.mjs'
+import {
+  atomicWritePrivate,
+  createLaunchGuard,
+  ensurePrivateDir,
+  safeEqual,
+} from './launch-service.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url)),
   dist = join(root, 'dist')
 const priv = process.env.ZH_DATA_DIR || join(root, '.private')
 const host = '127.0.0.1',
   port = Number(process.env.PORT || 4318)
-mkdirSync(priv, { recursive: true })
+ensurePrivateDir(priv)
+const sessionToken = randomBytes(32).toString('hex')
+const csrfToken = createHash('sha256').update('csrf:' + sessionToken).digest('hex')
+atomicWritePrivate(join(priv, '.session-token'), sessionToken)
+function hasSession(req) {
+  const cookieHeader = req.headers.cookie || ''
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=')
+    if (eq === -1) continue
+    const name = part.slice(0, eq).trim()
+    if (name === 'zh_session') return safeEqual(part.slice(eq + 1).trim(), sessionToken)
+  }
+  return false
+}
 function load(path, ifMissing) {
   return existsSync(path)
     ? JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
     : ifMissing
 }
 function save(file, value) {
-  const dest = join(priv, file)
-  writeFileSync(dest + '.tmp', JSON.stringify(value), { mode: 0o600 })
-  renameSync(dest + '.tmp', dest)
+  atomicWritePrivate(join(priv, file), JSON.stringify(value))
 }
+const maxCatalogSize = 4000
+const listUrlPattern = /^https:\/\/www\.zhipin\.com\/zhaopin\/[\w~-]+\/$/
+const httpsUrlPattern = /^https:\/\/[^\s]+$/i
 let active = null
 const catalog = new Map()
-const records = load(join(priv, 'history.json'), [])
-const pins = load(join(priv, 'bookmarks.json'), [])
+const rawRecords = load(join(priv, 'history.json'), [])
+const records = Array.isArray(rawRecords)
+  ? rawRecords
+      .filter((r) => r && typeof r === 'object' && typeof r.id === 'string')
+      .map((r) => ({ ...r, url: typeof r.url === 'string' && httpsUrlPattern.test(r.url) ? r.url : '' }))
+  : []
+const rawPins = load(join(priv, 'bookmarks.json'), [])
+const pins = Array.isArray(rawPins) ? rawPins.filter((j) => j && typeof j === 'object') : []
+const pinnedIds = new Set()
+const starterIds = new Set()
 const chinaToday = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
 function valid(j) {
   return (
     j?.id &&
     j.company &&
     j.title &&
-    /^https:\/\/[^\s]+$/i.test(j.url) &&
+    httpsUrlPattern.test(j.url) &&
     (!j.deadline || j.deadline >= chinaToday())
   )
 }
 function register(jobs) {
   for (const job of jobs) {
     if (!valid(job)) continue
+    if (!catalog.has(job.id) && catalog.size >= maxCatalogSize) {
+      for (const key of catalog.keys()) {
+        if (!pinnedIds.has(key) && !starterIds.has(key)) {
+          catalog.delete(key)
+          break
+        }
+      }
+    }
     const email = isAddress(job.email) ? job.email : ''
-    catalog.set(job.id, { ...job, email })
+    const entry = { ...job, email }
+    if (entry.listUrl !== undefined && (typeof entry.listUrl !== 'string' || !listUrlPattern.test(entry.listUrl)))
+      delete entry.listUrl
+    catalog.set(job.id, entry)
   }
 }
 const starter = [
@@ -65,6 +103,8 @@ const starter = [
   ...mailEntries,
   ...load(join(root, 'data', 'livejobs.json'), []),
 ]
+for (const job of pins) if (job?.id) pinnedIds.add(job.id)
+for (const job of starter) if (job?.id) starterIds.add(job.id)
 register(pins)
 register(starter)
 const storeBossJobs = createBossLibrary({ priv, valid, lookup: (id) => catalog.get(id), register })
@@ -79,8 +119,7 @@ function makeResume(file) {
 }
 try {
   const cd = load(join(priv, 'resume.json'), load(join(priv, 'default.json'), null))
-  if (cd?.file) active = makeResume(await readResume(basename(cd.file), readFileSync(cd.file)))
-  if (cd?.filename)
+  if (cd?.filename && typeof cd.base64 === 'string')
     active = makeResume(await readResume(cd.filename, Buffer.from(cd.base64, 'base64')))
 } catch {
   console.warn('未能载入上次使用的简历，请打开网页重新导入。')
@@ -272,6 +311,8 @@ async function readBody(req, max) {
   }
   return Buffer.concat(chunks)
 }
+let resumeBusy = false
+const verifyHits = []
 async function api(req, path, params) {
   assertInput(req.headers['x-zhihang'] === '1', '请从职航网页访问。')
   if (path === '/api/state' && req.method === 'GET') return state()
@@ -298,21 +339,38 @@ async function api(req, path, params) {
   }
   assertInput(req.method === 'POST', '不支持的请求。')
   if (path === '/api/resume') {
-    const filename = decodeURIComponent(req.headers['x-filename'] || '')
-    const data = await readBody(req, limit)
-    const file = makeResume(await readResume(filename, data))
-    assertInput(!pilot.locked, '请先结束 BOSS 任务和附件自动检查，再更换简历。')
-    assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
-    pilot.clearResults()
-    save('resume.json', { filename: file.filename, base64: data.toString('base64') })
-    active = file
-    return state()
+    assertInput(!resumeBusy, '正在解析上一份简历，请稍候。')
+    resumeBusy = true
+    try {
+      let filename
+      try {
+        filename = decodeURIComponent(req.headers['x-filename'] || '')
+      } catch {
+        throw new InputError('文件名编码无效。')
+      }
+      const data = await readBody(req, limit)
+      const file = makeResume(await readResume(filename, data))
+      assertInput(!pilot.locked, '请先结束 BOSS 任务和附件自动检查，再更换简历。')
+      assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
+      pilot.clearResults()
+      save('resume.json', { filename: file.filename, base64: data.toString('base64') })
+      active = file
+      return state()
+    } finally {
+      resumeBusy = false
+    }
   }
-  const input = JSON.parse(
-    (await readBody(req, path === '/api/boss/control' ? 2 * 1024 * 1024 : 65536)).toString(
-      'utf8',
-    ) || '{}',
-  )
+  let input
+  try {
+    input = JSON.parse(
+      (await readBody(req, path === '/api/boss/control' ? 2 * 1024 * 1024 : 65536)).toString(
+        'utf8',
+      ) || '{}',
+    )
+  } catch (e) {
+    if (e instanceof InputError) throw e
+    throw new InputError('请求格式无效。')
+  }
   switch (path) {
     case '/api/boss/control':
       return pilot.command(input)
@@ -329,8 +387,13 @@ async function api(req, path, params) {
       const job = catalog.get(input.id)
       assertInput(job, '找不到这个岗位。')
       const index = pins.findIndex((j) => j.id === input.id)
-      if (index === -1 && input.value) pins.unshift(job)
-      else if (!input.value && index !== -1) pins.splice(index, 1)
+      if (index === -1 && input.value) {
+        pins.unshift(job)
+        pinnedIds.add(job.id)
+      } else if (!input.value && index !== -1) {
+        pins.splice(index, 1)
+        pinnedIds.delete(job.id)
+      }
       save('bookmarks.json', pins)
       return pins.map((j) => j.id)
     }
@@ -343,6 +406,10 @@ async function api(req, path, params) {
       active = null
       return state()
     case '/api/verify': {
+      const now = Date.now()
+      while (verifyHits.length && now - verifyHits[0] > 60000) verifyHits.shift()
+      assertInput(verifyHits.length < 10, '邮箱验证过于频繁，请稍后再试。')
+      verifyHits.push(now)
       const client = createMailer(input)
       try {
         await client.verify()
@@ -408,24 +475,69 @@ const server = createServer(async (req, res) => {
   }
   if (launchGuard(req, res, server)) return
   const url = new URL(req.url, 'http://' + host)
+  if (url.pathname === '/auth' && req.method === 'GET') {
+    if (!safeEqual(url.searchParams.get('token'), sessionToken)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' })
+      res.end('访问令牌无效，请通过启动职航.cmd 或终端中的启动链接打开。')
+      return
+    }
+    res.writeHead(302, {
+      Location: '/',
+      'Set-Cookie':
+        'zh_session=' + sessionToken + '; HttpOnly; SameSite=Strict; Path=/',
+    })
+    res.end()
+    return
+  }
   try {
     if (url.pathname.startsWith('/api/')) {
+      const fetchSite = req.headers['sec-fetch-site']
+      if (fetchSite && fetchSite !== 'same-origin') {
+        res.writeHead(403, { 'Content-Type': 'application/json;charset=utf-8' })
+        res.end(JSON.stringify({ error: '禁止跨站请求。' }))
+        return
+      }
+      if (!hasSession(req) || !safeEqual(req.headers['x-zhihang-token'], csrfToken)) {
+        res.writeHead(401, { 'Content-Type': 'application/json;charset=utf-8' })
+        res.end(
+          JSON.stringify({ error: '未授权访问，请通过启动脚本或终端访问链接打开职航。' }),
+        )
+        return
+      }
       res.setHeader('Content-Type', 'application/json;charset=utf-8')
       res.end(JSON.stringify(await api(req, url.pathname, url.searchParams)))
       return
     }
-    const path = resolve(
-      dist,
-      url.pathname === '/' ? 'index.html' : '.' + decodeURIComponent(url.pathname),
-    )
+    let decodedPath
+    try {
+      decodedPath = decodeURIComponent(url.pathname)
+    } catch {
+      res.writeHead(400)
+      res.end()
+      return
+    }
+    const isEntry = url.pathname === '/' || decodedPath === '/index.html'
+    if (isEntry && !hasSession(req)) {
+      res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.end(
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>职航 · 需要授权</title></head><body style="font-family:sans-serif;max-width:520px;margin:80px auto;padding:0 20px;line-height:1.7"><h2>请通过启动脚本打开职航</h2><p>为保护本机简历与投递记录，当前服务启用了会话验证。请双击项目目录中的 <b>启动职航.cmd</b>，或使用终端输出的完整启动链接访问。</p></body></html>',
+      )
+      return
+    }
+    const path = resolve(dist, isEntry ? 'index.html' : '.' + decodedPath)
     if (!path.startsWith(dist + sep) || !mime[extname(path)]) {
       res.writeHead(404)
       res.end()
       return
     }
     // Logo artwork is optional. Clean installs display the company initials.
-    const content =
+    let content =
       url.pathname === '/companies/sources.json' && !existsSync(path) ? '{}' : await readFile(path)
+    if (isEntry) {
+      content = content
+        .toString('utf8')
+        .replace('</head>', '<meta name="zh-csrf" content="' + csrfToken + '" /></head>')
+    }
     res.setHeader('Content-Type', mime[extname(path)])
     res.end(content)
   } catch (e) {
@@ -439,4 +551,6 @@ const server = createServer(async (req, res) => {
     )
   }
 })
-server.listen(port, host, () => console.log('职航已启动 http://' + host + ':' + port))
+server.listen(port, host, () =>
+  console.log('职航已启动 http://' + host + ':' + port + '/auth?token=' + sessionToken),
+)

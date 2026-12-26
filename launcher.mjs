@@ -1,12 +1,20 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join, resolve } from 'node:path'
+import { userInfo } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { digest, fingerprint, identify, launchPath } from './server/launch-service.mjs'
+import {
+  atomicWritePrivate,
+  digest,
+  ensurePrivateDir,
+  fingerprint,
+  identify,
+  launchPath,
+} from './server/launch-service.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))
 const priv = resolve(root, process.env.ZH_DATA_DIR || '.private')
@@ -49,11 +57,24 @@ function installed() {
 }
 
 function installPackages() {
-  const args = 'ci --include=dev --no-audit --no-fund'
-  const cmd = win ? process.env.ComSpec || 'cmd.exe' : 'npm'
-  const params = win ? ['/d', '/c', 'npm.cmd ' + args] : args.split(' ')
-  const result = spawnSync(cmd, params, { cwd: root, stdio: 'inherit', windowsHide: true })
-  if (result.status !== 0) throw new Error('运行 npm ' + args + ' 失败，请检查上方提示。')
+  const args = ['ci', '--include=dev', '--no-audit', '--no-fund']
+  const nodeDir = dirname(process.execPath)
+  const npmCli = [
+    join(nodeDir, 'node_modules/npm/bin/npm-cli.js'),
+    join(nodeDir, '../lib/node_modules/npm/bin/npm-cli.js'),
+  ].find((candidate) => existsSync(candidate))
+  const result = npmCli
+    ? spawnSync(process.execPath, [npmCli, ...args], {
+        cwd: root,
+        stdio: 'inherit',
+        windowsHide: true,
+      })
+    : spawnSync(
+        win ? process.env.ComSpec || 'cmd.exe' : 'npm',
+        win ? ['/d', '/c', 'npm.cmd ' + args.join(' ')] : args,
+        { cwd: root, stdio: 'inherit', windowsHide: true },
+      )
+  if (result.status !== 0) throw new Error('运行 npm ' + args.join(' ') + ' 失败，请检查上方提示。')
 }
 
 async function probe() {
@@ -119,7 +140,7 @@ async function launch(identity) {
       throw new Error('网页编译失败，请检查上方提示。')
     writeFileSync(stamp, assets())
   }
-  mkdirSync(priv, { recursive: true })
+  ensurePrivateDir(priv)
   const key = randomUUID()
   const child = spawn(process.execPath, ['server/index.mjs'], {
     cwd: root,
@@ -139,7 +160,7 @@ async function launch(identity) {
         info.installation !== identity.installation
       )
         throw new Error(occupied)
-      writeFileSync(keyFile, key, { mode: 0o600 })
+      atomicWritePrivate(keyFile, key)
       return
     }
     if (child.exitCode !== null) break
@@ -147,17 +168,51 @@ async function launch(identity) {
   throw new Error('启动失败。请在项目目录运行 npm.cmd start 查看错误信息。')
 }
 
+async function openBrowser() {
+  const tokenFile = join(priv, '.session-token')
+  let token = ''
+  for (let i = 0; i < 10; i++) {
+    token = readText(tokenFile)
+    if (token) break
+    await sleep(100)
+  }
+  const targetUrl = token
+    ? 'http://127.0.0.1:' + port + '/auth?token=' + encodeURIComponent(token)
+    : 'http://127.0.0.1:' + port + '/'
+  if (win) {
+    const rundll = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe')
+    spawn(rundll, ['url.dll,FileProtocolHandler', targetUrl], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref()
+  }
+}
+
 async function main() {
   const identity = identify(root, priv)
+  const shouldOpen = process.argv.includes('--open')
   // Double-clicks should never run concurrent npm ci operations.
-  if (!win) return launch(identity)
+  if (!win) {
+    await launch(identity)
+    if (shouldOpen) await openBrowser()
+    return
+  }
+  const user = (() => {
+    try {
+      return userInfo().username
+    } catch {
+      return ''
+    }
+  })()
   const lock = createServer((socket) => socket.destroy())
   try {
     await new Promise((resolve, reject) => {
       lock.once('error', reject)
-      lock.listen('\\\\.\\pipe\\zhihang-' + identity.installation, resolve)
+      lock.listen('\\\\.\\pipe\\zhihang-' + digest(identity.installation + '\0' + user), resolve)
     })
     await launch(identity)
+    if (shouldOpen) await openBrowser()
   } catch (e) {
     if (e.code === 'EADDRINUSE') throw new Error('正在启动职航，请稍后再试。')
     throw e

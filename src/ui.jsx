@@ -26,12 +26,18 @@ import {
   TriangleAlert,
 } from 'lucide-react'
 
+const csrfToken =
+  (typeof document !== 'undefined' &&
+    document.querySelector('meta[name="zh-csrf"]')?.content) ||
+  ''
 export async function api(path, data) {
   const file = data instanceof File
   const request = await fetch('/api/' + path, {
     method: data ? 'POST' : 'GET',
+    credentials: 'same-origin',
     headers: {
       'x-zhihang': '1',
+      ...(csrfToken ? { 'x-zhihang-token': csrfToken } : {}),
       ...(file
         ? { 'x-filename': encodeURIComponent(data.name) }
         : { 'Content-Type': 'application/json' }),
@@ -335,7 +341,7 @@ export function Company({ name }) {
       '',
     ) || name
   const [color, background] = colors[short.charCodeAt(0) % colors.length]
-  if (!failed && logos[name]?.file)
+  if (!failed && Object.hasOwn(logos, name) && logos[name]?.file)
     return (
       <span className="company logo">
         <img alt="" src={'/companies/' + logos[name].file} onError={() => setFailed(true)} />

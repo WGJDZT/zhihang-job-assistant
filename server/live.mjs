@@ -47,7 +47,27 @@ const ncssCities = {
   乌鲁木齐: 650100,
 }
 const unknown = '未注明'
+const maxBytes = 512 * 1024
 const cache = new Map()
+
+async function readLimitedText(response) {
+  if (!response.body) {
+    const text = await response.text()
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error('响应过大')
+    return text
+  }
+  const chunks = []
+  let length = 0
+  for await (const chunk of response.body) {
+    length += chunk.length
+    if (length > maxBytes) {
+      await response.body.cancel().catch(() => {})
+      throw new Error('响应过大')
+    }
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
 
 async function request(url, signal, parse, { detail = false, city = '' } = {}) {
   signal.throwIfAborted()
@@ -58,8 +78,11 @@ async function request(url, signal, parse, { detail = false, city = '' } = {}) {
     signal: AbortSignal.any([signal, AbortSignal.timeout(detail ? 2400 : 4000)]),
     redirect: 'error',
   })
-  if (!response.ok) throw new Error('HTTP ' + response.status)
-  const value = parse(await response.text())
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {})
+    throw new Error('HTTP ' + response.status)
+  }
+  const value = parse(await readLimitedText(response))
   if (value != null) {
     if (cache.size >= 230) cache.delete(cache.keys().next().value)
     cache.set(key, { value, expires: Date.now() + (detail ? 3600000 : 300000) })
@@ -67,15 +90,140 @@ async function request(url, signal, parse, { detail = false, city = '' } = {}) {
   return value
 }
 
+function stripComments(html) {
+  let out = ''
+  let i = 0
+  while (i < html.length) {
+    const start = html.indexOf('<!--', i)
+    if (start === -1) {
+      out += html.slice(i)
+      break
+    }
+    out += html.slice(i, start)
+    const end = html.indexOf('-->', start + 4)
+    if (end === -1) break
+    i = end + 3
+  }
+  return out
+}
+
+function stripTagBlocks(html, tagNames) {
+  let current = html
+  for (const tag of tagNames) {
+    const open = '<' + tag
+    const close = '</' + tag
+    let lower = current.toLowerCase()
+    let out = ''
+    let i = 0
+    while (i < current.length) {
+      const start = lower.indexOf(open, i)
+      if (start === -1) {
+        out += current.slice(i)
+        break
+      }
+      const next = lower[start + open.length]
+      if (next && !/[\s/>]/.test(next)) {
+        out += current.slice(i, start + open.length)
+        i = start + open.length
+        continue
+      }
+      out += current.slice(i, start)
+      const end = lower.indexOf(close, start + open.length)
+      if (end === -1) break
+      const gt = lower.indexOf('>', end + close.length)
+      if (gt === -1) break
+      i = gt + 1
+    }
+    current = out
+  }
+  return current
+}
+
+const voidTags = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr',
+])
+const hiddenAttrPattern =
+  /(?:^|\s)(?:hidden(?:\s|=|$)|aria-hidden\s*=\s*["']?true["']?)/i
+const hiddenStylePattern =
+  /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i
+const hiddenCssPattern =
+  /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\s*;|\s*$)|font-size\s*:\s*0(?:px|em|rem|%)?(?:\s*;|\s*$))/i
+
+function isHiddenOpenTag(attrs) {
+  if (hiddenAttrPattern.test(attrs)) return true
+  const style = attrs.match(hiddenStylePattern)
+  if (style) {
+    const value = style[1] ?? style[2] ?? ''
+    if (hiddenCssPattern.test(value)) return true
+  }
+  return false
+}
+
+function stripHiddenElements(html) {
+  const input = stripTagBlocks(stripComments(html), ['script', 'style', 'noscript', 'template'])
+  let out = ''
+  let i = 0
+  let hiddenStack = []
+  while (i < input.length) {
+    const lt = input.indexOf('<', i)
+    if (lt === -1) {
+      if (!hiddenStack.length) out += input.slice(i)
+      break
+    }
+    if (!hiddenStack.length) out += input.slice(i, lt)
+    const gt = input.indexOf('>', lt + 1)
+    if (gt === -1) break
+    const raw = input.slice(lt + 1, gt)
+    const closing = raw.startsWith('/')
+    const selfClosing = !closing && raw.endsWith('/')
+    const body = closing ? raw.slice(1).trim() : raw.trim()
+    const nameMatch = body.match(/^([a-z][a-z0-9-]*)/i)
+    if (nameMatch) {
+      const name = nameMatch[1].toLowerCase()
+      const attrs = body.slice(name.length)
+      if (closing) {
+        if (hiddenStack.length && hiddenStack.at(-1) === name) hiddenStack.pop()
+        else if (!hiddenStack.length) out += input.slice(lt, gt + 1)
+      } else if (!selfClosing && !voidTags.has(name)) {
+        if (hiddenStack.length) {
+          if (hiddenStack.at(-1) === name) hiddenStack.push(name)
+        } else if (isHiddenOpenTag(attrs)) {
+          hiddenStack.push(name)
+        } else {
+          out += input.slice(lt, gt + 1)
+        }
+      } else if (!hiddenStack.length && !isHiddenOpenTag(attrs)) {
+        out += input.slice(lt, gt + 1)
+      }
+    } else if (!hiddenStack.length) {
+      out += input.slice(lt, gt + 1)
+    }
+    i = gt + 1
+  }
+  return out
+}
+
 const entities = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
 function plain(html) {
-  return String(html ?? '')
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+  return stripTagBlocks(stripComments(String(html ?? '')), ['script', 'style', 'noscript', 'template'])
     .replace(/<br\b[^>]*>|<\/(?:p|li|div|h\d|tr)>/gi, '\n')
     .replace(/<[^>]*>/g, '')
     .replace(/&(#x[a-f\d]+|#\d+|\w+);/gi, (full, code) => {
       if (code[0] !== '#') return Object.hasOwn(entities, code) ? entities[code] : full
-      const value = code[1] === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1))
+      const value = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1))
       return value >= 32 && value <= 0x10ffff ? String.fromCodePoint(value) : ' '
     })
     .replace(/[^\S\n]+/g, ' ')
@@ -191,18 +339,27 @@ function ncssDetail(html) {
     .split(/<div\s+class="jobdetail-box"[^>]*>/i)[1]
     ?.split(/<div\s+class="con-right\b/i)[0]
   if (!block) return null
-  const description = plain(block).slice(0, 3500)
+  const visibleBlock = stripHiddenElements(block)
+  const description = plain(visibleBlock).slice(0, 3500)
   const type = html.match(/\[\s*<span>(全职|实习|兼职)<\/span>\s*\]/)?.[1]
   const locations = [...html.matchAll(/class="site-tag">([^<]+)<\/div>/g)].map((m) => plain(m[1]))
   const update = { locations }
   if (description) update.description = description
   if (type) update.type = type
-  // Only use an address explicitly identified for receiving CVs. A generic contact is insufficient.
+  // Only use an address explicitly identified for receiving CVs. Reject if any
+  // hidden or differing email-like address appears anywhere in the raw block.
   const address = description.match(
     /(?:简历(?:投递|接收|投送)?(?:邮箱|电子邮箱)|招聘邮箱|投递邮箱|简历(?:请)?(?:发送|投递|投|发)(?:至|到))\s*[:：]?\s*([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i,
   )
+  const rawEmails = [
+    ...new Set(
+      (block.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []).map((e) => e.toLowerCase()),
+    ),
+  ]
   if (
     address &&
+    rawEmails.length === 1 &&
+    rawEmails[0] === address[1].toLowerCase() &&
     description.split('@').length === 2 &&
     !/请勿|不要投|不收取|不接收|不接受|停止接收/.test(description)
   )

@@ -250,7 +250,10 @@ export function Batch({ jobs, resume, close, mail, configure, onRecord, records,
   const [reviewed, setReviewed] = useState({})
   const [syncId, setSyncId] = useState('')
   const reviewRef = useRef(null)
-  const sent = (j) => records[j.id] && !['pending', 'failed'].includes(records[j.id].status)
+  const sent = (j) =>
+    Object.hasOwn(records, j.id) &&
+    records[j.id] &&
+    !['pending', 'failed'].includes(records[j.id].status)
   const review = (j) => records[j.id]?.needsReview && records[j.id].status === 'failed'
   const reviewOnly = (j) =>
     !resume || j.reviewOnly || (review(j) && records[j.id].email !== j.email)

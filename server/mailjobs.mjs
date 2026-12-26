@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { searchUniversity, plain, parsePosting, university } from './mailjobs-nankai.mjs'
+import { isSafeRemoteHttpsUrl } from './launch-service.mjs'
 
 const local = new URL('../data/mailjobs.json', import.meta.url)
 const seed = new URL('../data/mail-seed.json', import.meta.url)
@@ -15,6 +16,7 @@ const normalize = (s) => s.toLowerCase().replace(/\s/g, '')
 // The only request targets are audited URLs from the local catalogue, the
 // employer's public job data file and numeric links from the university index.
 async function readPage(url, signal) {
+  if (!isSafeRemoteHttpsUrl(url)) throw new Error('不支持的招聘链接')
   const hit = cache.get(url)
   if (hit?.end > Date.now()) return hit.text
   const response = await fetch(url, {
@@ -53,6 +55,12 @@ function relevant(job, keywords, city) {
   })
 }
 
+function hasExactEmail(text, email) {
+  if (!email) return false
+  const escaped = email.replace(/[.*+?^$()|[\]\\]/g, '\\$&')
+  return new RegExp('(?<![a-z0-9._%+-])' + escaped + '(?![a-z0-9.-])', 'i').test(text)
+}
+
 async function verify(job, read, today) {
   const html = await read(job.url)
   if (!html) return false
@@ -74,8 +82,8 @@ async function verify(job, read, today) {
     if (!visible) throw new Error('无法复核职位列表')
     return (
       visible.includes("title: '" + job.title + "'") &&
-      catalogue.includes(job.email) &&
-      html.includes(job.email)
+      hasExactEmail(catalogue, job.email) &&
+      hasExactEmail(plain(html), job.email)
     )
   }
   if (job.id.startsWith('mail-ideaos-')) {
@@ -83,7 +91,12 @@ async function verify(job, read, today) {
     if (cards.length < 2) throw new Error('无法复核职位卡片')
     return cards
       .slice(1)
-      .filter((card) => !/display:\s*none/.test(card.split('>')[0]))
+      .filter(
+        (card) =>
+          !/display:\s*none|visibility:\s*hidden|\bhidden\b|aria-hidden\s*=\s*["']?true["']?/i.test(
+            card.split('>')[0],
+          ),
+      )
       .some((card) => plain(card).includes(job.title) && card.includes('mailto:' + job.email))
   }
   if (job.id.startsWith('mail-flypai-')) {
@@ -96,8 +109,9 @@ async function verify(job, read, today) {
         card.includes('mailto:' + job.email + '?subject=应聘：' + job.title + '（社招）'),
     )
   }
-  if (!html.includes(job.email) && !/投递|招聘邮箱/.test(visible)) throw new Error('无法复核招聘邮箱')
-  return normalize(visible).includes(normalize(job.title)) && html.includes(job.email)
+  if (!hasExactEmail(visible, job.email) && !/投递|招聘邮箱/.test(visible))
+    throw new Error('无法复核招聘邮箱')
+  return normalize(visible).includes(normalize(job.title)) && hasExactEmail(visible, job.email)
 }
 
 export async function fetchMailJobs({ keywords = [], city = '', signal } = {}) {

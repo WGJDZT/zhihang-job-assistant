@@ -265,7 +265,10 @@ function App() {
       </div>
     )
   const { jobs, records, pins } = state
-  const byId = Object.fromEntries(records.map((r) => [r.id, r]))
+  const byId = Object.assign(
+    Object.create(null),
+    Object.fromEntries(records.map((r) => [r.id, r])),
+  )
   const done = (j) => byId[j.id] && (byId[j.id].status !== 'failed' || byId[j.id].needsReview)
   const cities = [
     [prefer, prefer],

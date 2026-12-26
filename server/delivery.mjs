@@ -19,8 +19,11 @@ const providers = {
 }
 export const isAddress = (address) =>
   typeof address === 'string' &&
-  /^[\w.!#$%&'*+/=?^_\x60{|}~-]+@[\da-z.-]+\.[a-z]{2,}$/i.test(address) &&
-  address.length < 255
+  address.length < 255 &&
+  !/\.\./.test(address) &&
+  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i.test(
+    address,
+  )
 
 export function createMailer(config) {
   const { from, password } = config || {}

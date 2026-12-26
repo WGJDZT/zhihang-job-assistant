@@ -24,7 +24,18 @@ function inspect({ title, company, code, filename, after, action }) {
   const label = (el) => el.innerText.trim()
   const compact = (text) => text.replace(/\s/g, '').toLowerCase()
   const exact = (actual, expected) => compact(actual) === compact(expected)
-  const allowed = (kind, element) => (action === kind ? element : kind)
+  const clickable = (el) => {
+    if (getComputedStyle(el).pointerEvents === 'none') return false
+    const rect = el.getBoundingClientRect()
+    const x = rect.x + rect.width / 2
+    const y = rect.y + rect.height / 2
+    if (x >= 0 && y >= 0 && x < innerWidth && y < innerHeight) {
+      return el.contains(document.elementFromPoint(x, y))
+    }
+    return true
+  }
+  const allowed = (kind, element) =>
+    !clickable(element) ? (kind === 'open' ? 'picker' : 'file') : action === kind ? element : kind
   const chats = shown(document, '.chat-conversation')
   if (chats.length !== 1) return 'identity'
   const chat = chats[0]
@@ -51,6 +62,7 @@ function inspect({ title, company, code, filename, after, action }) {
   )
     return 'identity'
   if (
+    !links.length ||
     links.some(
       (a) =>
         !/^https:\/\/(?:(?:www|m)\.)?zhipin\.com$/.test(a.origin) ||
@@ -122,7 +134,7 @@ function inspect({ title, company, code, filename, after, action }) {
   const approval = /^(?:对方|招聘方|boss)已同意接收(?:您的|你的)?(?:附件)?简历$/
   if (
     !(has(latest, theirs) && (request.test(text) || card.test(text))) &&
-    !(has(latest, system) && approval.test(text))
+    !(has(latest, system) && !has(latest, theirs) && approval.test(text))
   )
     return 'waiting'
 

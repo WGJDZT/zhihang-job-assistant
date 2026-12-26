@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { atomicWritePrivate, ensurePrivateDir } from './launch-service.mjs'
 
 function isBossJob(job) {
   return (
@@ -72,19 +72,11 @@ function mergeJob(old, job) {
 }
 
 function replaceFile(path, jobs) {
-  const temp = path + '.' + randomUUID() + '.tmp'
-  try {
-    writeFileSync(temp, JSON.stringify(jobs), { flag: 'wx', mode: 0o600, flush: true })
-    renameSync(temp, path)
-  } catch (error) {
-    try {
-      unlinkSync(temp)
-    } catch {}
-    throw error
-  }
+  atomicWritePrivate(path, JSON.stringify(jobs))
 }
 
 export function createBossLibrary({ priv, valid, lookup, register }) {
+  ensurePrivateDir(priv)
   const file = join(priv, 'boss.json')
   const records = new Map()
 
