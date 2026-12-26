@@ -19,9 +19,20 @@ export function persistPrefs(value) {
   } catch {}
   return clean
 }
-export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount, hidden }) {
+export function JobFilters({
+  prefs,
+  change,
+  mode,
+  fresh,
+  setFresh,
+  newCount,
+  hidden,
+  role,
+  focused,
+  setFocused,
+}) {
   const [open, setOpen] = useState(false)
-  const active = fresh || Object.keys(standard).some((k) => prefs[k] !== standard[k])
+  const active = !focused || fresh || Object.keys(standard).some((k) => prefs[k] !== standard[k])
   function input(key, options, label, show) {
     return (
       <label className="jl-field">
@@ -42,6 +53,12 @@ export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount, hid
   }
   return (
     <div className="job-limits">
+      {role && (
+        <label className="jl-check" title={'当前方向为' + role + '，取消后仍按最低分筛选'}>
+          <input type="checkbox" checked={focused} onChange={(e) => setFocused(e.target.checked)} />
+          只看简历方向
+        </label>
+      )}
       {input('minimum', scores, '最低匹配分', (v) => (v ? v + ' 分' : '不限'))}
       {input('salary', floors, '月薪起点', (v) => (v ? v + 'K 以上' : '不限'))}
       {input('years', levels, '工作经验', (v) => (v < 0 ? '不限' : v ? v + ' 年' : '无经验'))}
@@ -79,6 +96,7 @@ export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount, hid
           className="jl-reset"
           onClick={() => {
             change(standard)
+            setFocused(true)
             setFresh(false)
           }}
         >
@@ -102,7 +120,7 @@ export function JobFilters({ prefs, change, mode, fresh, setFresh, newCount, hid
           )}
         </div>
       )}
-      {mode === 'boss' && hidden.size > 0 && (
+      {hidden.size > 0 && (
         <div className="jl-summary" title="同一岗位只按首个不符合的条件统计">
           <span>已隐藏 {[...hidden.values()].reduce((a, b) => a + b, 0)} 个</span>
           {[...hidden].map(([reason, count]) => (

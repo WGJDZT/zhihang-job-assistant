@@ -6,7 +6,7 @@ import { build } from 'vite'
 
 // Exercise the actual application with all requests fulfilled in memory.
 // No personal profile, running service, recruitment account or email is used.
-test('网页验收：筛选、刷新、核对重复公司、选择范围、记录导出和窄屏操作', async (t) => {
+test('网页验收：换简历、方向筛选、核对重复公司、选择范围、记录导出和窄屏操作', async (t) => {
   const origin = 'http://127.0.0.1:4319'
   const built = await build({
     configFile: false,
@@ -48,6 +48,7 @@ test('网页验收：筛选、刷新、核对重复公司、选择范围、记�
     experience: '1-3年',
     education: '本科',
     matched: ['SQL'],
+    directionMatch: true,
     reasons: [],
     breakdown: [],
     blockers: i === 3 ? ['需硕士学历'] : [],
@@ -63,7 +64,6 @@ test('网页验收：筛选、刷新、核对重复公司、选择范围、记�
     source: '示例邮箱',
     email: 'jobs@example.org',
   }
-  let removed = false
   let searches = 0
   const updates = []
   const records = [
@@ -81,6 +81,23 @@ test('网页验收：筛选、刷新、核对重复公司、选择范围、记�
     watchIds: [],
     searched: true,
   }
+  const state = { resume, records, jobs: [...jobs, mailJob], pins: [jobs[0].id], pilot }
+  const embedded = {
+    filename: '嵌入式示例.txt',
+    roleOptions: ['嵌入式工程师', '数据分析师'],
+    version: 'embedded-demo',
+    profile: { role: '嵌入式工程师', skills: ['STM32', 'RTOS'], keywords: ['嵌入式', '单片机'] },
+    bossKeywords: ['嵌入式', '单片机', '固件开发'],
+  }
+  const firmware = {
+    ...jobs[1],
+    id: 'boss-firmware',
+    title: '嵌入式固件工程师',
+    matched: ['STM32'],
+    score: 83,
+    directionMatch: true,
+  }
+  const web = { ...firmware, id: 'web-mcu', title: '单片机开发', source: '示例官网', score: 72 }
   const errors = [],
     actions = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -98,28 +115,43 @@ test('网页验收：筛选、刷新、核对重复公司、选择范围、记�
             : 'text/css',
       })
     if (p === '/companies/sources.json') return r.fulfill({ json: {} })
-    if (p === '/api/state')
-      return r.fulfill({
-        json: {
-          resume: removed ? null : resume,
-          records,
-          jobs: removed ? [] : [...jobs, mailJob],
-          pins: [jobs[0].id],
-          pilot,
+    if (p === '/api/state') return r.fulfill({ json: state })
+    if (p === '/api/resume/direction') {
+      const { version, selectedRole } = r.request().postDataJSON()
+      assert.equal(version, embedded.version)
+      assert.equal(selectedRole, '数据分析师')
+      state.resume = {
+        ...embedded,
+        version: 'manual-demo',
+        profile: {
+          ...embedded.profile,
+          role: selectedRole,
+          roleSource: '手动指定',
+          keywords: ['数据分析'],
         },
-      })
+        bossKeywords: ['数据分析', '经营分析'],
+      }
+      return r.fulfill({ json: state })
+    }
+    if (p === '/api/resume') {
+      // Keep a higher-scoring old job in both the saved library and the new BOSS page.
+      state.resume = embedded
+      state.jobs = [{ ...jobs[0], directionMatch: false }, firmware, web]
+      state.pilot = { ...pilot, ids: [jobs[0].id, firmware.id], newIds: [firmware.id] }
+      return r.fulfill({ json: state })
+    }
     if (p === '/api/search') {
       searches++
-      return r.fulfill({ json: { jobs: [...jobs, mailJob], sources: [{ count: jobs.length }] } })
+      return r.fulfill({ json: { jobs: state.jobs, sources: [{ count: state.jobs.length }] } })
     }
     if (p === '/api/apply') {
       updates.push(r.request().postDataJSON())
       return r.fulfill({ json: { ...mailJob, status: 'sent' } })
     }
-    if (p === '/api/boss/status') return r.fulfill({ json: pilot })
+    if (p === '/api/boss/status') return r.fulfill({ json: state.pilot })
     if (p === '/api/boss/control') {
       actions.push(r.request().postDataJSON())
-      return r.fulfill({ json: pilot })
+      return r.fulfill({ json: state.pilot })
     }
     return r.abort()
   })
@@ -229,7 +261,58 @@ test('网页验收：筛选、刷新、核对重复公司、选择范围、记�
   await page.getByLabel('已核实未发出，允许重试').check()
   assert.ok(await page.getByRole('button', { name: '已发出，仅更新记录' }).isDisabled())
   assert.equal(updates.length, 0)
-  removed = true
+  await page.keyboard.press('Escape')
+  await click('岗位推荐')
+  const direction = page.getByRole('checkbox', { name: '只看简历方向' })
+  assert.ok(await direction.isChecked())
+  await direction.uncheck()
+  await page.getByLabel('搜索岗位或公司').fill('研发')
+  await page.getByLabel('排序', { exact: true }).selectOption('salary')
+  await page.locator('footer input').check()
+  await click('更换简历')
+  const newSearch = page.waitForResponse(origin + '/api/boss/control')
+  await page.locator('dialog input[type=file]').setInputFiles({
+    name: embedded.filename,
+    mimeType: 'text/plain',
+    buffer: Buffer.from('求职意向 嵌入式工程师\nSTM32 RTOS'),
+  })
+  await newSearch
+  await page.getByText(embedded.filename, { exact: true }).waitFor()
+  assert.equal(actions.at(-1).action, 'search')
+  assert.equal(actions.at(-1).version, embedded.version)
+  assert.deepEqual(actions.at(-1).keywords, embedded.bossKeywords)
+  assert.deepEqual(actions.at(-1).customKeywords, [])
+  assert.ok(!actions.at(-1).query)
+  assert.ok(await direction.isChecked())
+  assert.equal(await page.getByLabel('搜索岗位或公司').inputValue(), '')
+  assert.equal(await page.getByLabel('排序', { exact: true }).inputValue(), 'match')
+  assert.equal(await page.locator('.picked').count(), 0)
+  await click(/^全部(岗位|渠道)/)
+  const titles = page.locator('.grid.row .job-title')
+  assert.deepEqual(await titles.allTextContents(), [firmware.title, web.title])
+  await page.locator('footer input').check()
+  await click('一键投递')
+  const batch = await page.getByRole('dialog').innerText()
+  assert.ok(batch.includes(firmware.title) && batch.includes(web.title))
+  assert.ok(!batch.includes(jobs[0].title))
+  await page.keyboard.press('Escape')
+  await direction.uncheck()
+  assert.equal(await page.locator('.picked').count(), 0)
+  assert.ok((await titles.allTextContents()).includes(jobs[0].title))
+  await direction.check()
+  await click('我的收藏')
+  assert.deepEqual(await titles.allTextContents(), [jobs[0].title])
+  await click('岗位推荐')
+  await click(embedded.filename)
+  await page.getByLabel('推荐方向', { exact: true }).selectOption('数据分析师')
+  const updated = page.waitForResponse(origin + '/api/boss/control')
+  await click('更新推荐')
+  await updated
+  assert.equal(actions.at(-1).version, 'manual-demo')
+  assert.deepEqual(actions.at(-1).keywords, ['数据分析', '经营分析'])
+  assert.equal(updates.length, 0)
+  state.resume = null
+  state.jobs = []
   await page.reload()
   await click('投递记录')
   await click('核对发件')

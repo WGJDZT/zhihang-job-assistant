@@ -5,7 +5,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readResume, InputError, limit, assertInput } from './resume.mjs'
-import { analyzeResume, matchJob } from './match.mjs'
+import { analyzeResume, matchJob, roleOptions } from './match.mjs'
 import {
   assertMailReview,
   createMailer,
@@ -109,18 +109,24 @@ register(pins)
 register(starter)
 const storeBossJobs = createBossLibrary({ priv, valid, lookup: (id) => catalog.get(id), register })
 register(load(join(priv, 'listings.json'), []).filter((j) => j.seenAt > Date.now() - 24 * 3600000))
-function makeResume(file) {
-  const profile = { ...analyzeResume(file.text, file.filename), preferredCities: ['广州', '深圳'] }
+function makeResume(file, selectedRole = '') {
+  const profile = {
+    ...analyzeResume(file.text, file.filename, new Date(), selectedRole),
+    preferredCities: ['广州', '深圳'],
+  }
   const warning = /@(?:163|qq|126|gmail|hotmail|outlook)com\b/i.test(file.text)
     ? '简历中有邮箱域名可能漏写了英文句点，请检查原件，确认无误后再投递。'
     : ''
-  const fingerprint = createHash('sha256').update(file.data).digest('hex')
+  const fingerprint = createHash('sha256').update(file.data).update(selectedRole).digest('hex')
   return { ...file, profile, warning, version: randomUUID(), fingerprint }
 }
 try {
   const cd = load(join(priv, 'resume.json'), load(join(priv, 'default.json'), null))
   if (cd?.filename && typeof cd.base64 === 'string')
-    active = makeResume(await readResume(cd.filename, Buffer.from(cd.base64, 'base64')))
+    active = makeResume(
+      await readResume(cd.filename, Buffer.from(cd.base64, 'base64')),
+      roleOptions.includes(cd.selectedRole) ? cd.selectedRole : '',
+    )
 } catch {
   console.warn('未能载入上次使用的简历，请打开网页重新导入。')
 }
@@ -130,6 +136,7 @@ function resumeInfo() {
   const { profile, filename, version, warning } = active
   return {
     profile,
+    roleOptions,
     bossKeywords: expandKeywords(profile),
     filename,
     version,
@@ -177,7 +184,7 @@ async function refresh({ city = '', version, query = '' }) {
   const keywords = query.trim()
     ? searchTerms(active.profile, { query })
     : active.profile.keywords.filter((k) => k.length <= 24 && !/@|\d{5}/.test(k))
-  const key = JSON.stringify([city, keywords])
+  const key = JSON.stringify([version, city, keywords])
   if (!keywords.length) return { jobs: localJobs(city), sources: [], noKeywords: true }
   if (!inFlight.has(key)) {
     const signal = AbortSignal.timeout(10500)
@@ -208,6 +215,8 @@ async function refresh({ city = '', version, query = '' }) {
       }),
     )
       .then((results) => {
+        // A slow response for an older CV must not rewrite the new catalog.
+        requireVersion(version)
         const items = results.flatMap((r) => r.jobs).map((j) => ({ ...j, seenAt: Date.now() }))
         for (const id of results.flatMap((r) => r.removedIds || [])) catalog.delete(id)
         register(items)
@@ -376,6 +385,19 @@ async function api(req, path, params) {
       return pilot.command(input)
     case '/api/search':
       return refresh(input)
+    case '/api/resume/direction': {
+      requireVersion(input.version)
+      const { selectedRole } = input
+      assertInput(selectedRole === '' || roleOptions.includes(selectedRole), '请选择列表中的职业方向。')
+      assertInput(!resumeBusy && !pilot.locked, '请先完成简历解析、搜岗和附件检查。')
+      assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
+      const { filename, data, text } = active
+      const next = makeResume({ filename, data, text }, selectedRole)
+      save('resume.json', { filename, base64: data.toString('base64'), selectedRole })
+      pilot.clearResults()
+      active = next
+      return state()
+    }
     case '/api/boss': {
       requireVersion(input.version)
       assertInput(!pilot.locked, '请先完成或停止当前的 BOSS 任务。')

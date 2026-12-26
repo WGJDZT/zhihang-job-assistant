@@ -27,6 +27,7 @@ const submitted = (r) => r.status !== 'failed' || r.needsReview
 export function usePilot(state, setState, setSelected) {
   const [updating, setUpdating] = useState(false)
   const [fault, setFault] = useState('')
+  const [outdatedVersion, setOutdatedVersion] = useState(null)
   const revision = useRef(null),
     turn = useRef(0)
   const info = state?.pilot
@@ -62,6 +63,7 @@ export function usePilot(state, setState, setSelected) {
           return
         }
         if (stale) {
+          setOutdatedVersion(version || '')
           setFault('简历或服务已更新，请刷新网页。')
           return
         }
@@ -69,6 +71,7 @@ export function usePilot(state, setState, setSelected) {
           const all = await api('state')
           if (ended || stamp !== turn.current) return
           if (version !== all.resume?.version) {
+            setOutdatedVersion(version || '')
             setFault('简历或服务已更新，请刷新网页。')
             return
           }
@@ -123,7 +126,14 @@ export function usePilot(state, setState, setSelected) {
       setUpdating(false)
     }
   }
-  return { info, command, updating, fault, clear: () => setFault('') }
+  return {
+    info,
+    command,
+    updating,
+    fault,
+    stale: outdatedVersion === (version || ''),
+    clear: () => setFault(''),
+  }
 }
 
 export function PilotBar({

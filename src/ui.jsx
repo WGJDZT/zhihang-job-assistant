@@ -27,9 +27,7 @@ import {
 } from 'lucide-react'
 
 const csrfToken =
-  (typeof document !== 'undefined' &&
-    document.querySelector('meta[name="zh-csrf"]')?.content) ||
-  ''
+  (typeof document !== 'undefined' && document.querySelector('meta[name="zh-csrf"]')?.content) || ''
 export async function api(path, data) {
   const file = data instanceof File
   const request = await fetch('/api/' + path, {
@@ -202,11 +200,25 @@ export function Banner({ resume, open, upload }) {
   )
 }
 
-export function Profile({ resume, close, upload, remove }) {
+export function Profile({ resume, close, upload, remove, changeDirection }) {
   const p = resume.profile
   const [ask, setAsk] = useState(false)
+  const original = p.roleSource === '手动指定' ? p.role : ''
+  const [selectedRole, setSelectedRole] = useState(original)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  async function updateRole() {
+    setSaving(true)
+    setError('')
+    try {
+      await changeDirection(selectedRole)
+    } catch (e) {
+      setError(e.message)
+      setSaving(false)
+    }
+  }
   return (
-    <Modal title="简历解析" close={close}>
+    <Modal title="简历解析" close={close} locked={saving}>
       <div className="modal-body">
         <div className="attach">
           <FileText />
@@ -226,6 +238,48 @@ export function Profile({ resume, close, upload, remove }) {
             .filter(Boolean)
             .join(' · ')}
         </p>
+        {resume.roleOptions?.length > 0 && (
+          <div className="role-setting">
+            <label htmlFor="job-direction">推荐方向</label>
+            <div>
+              <select
+                id="job-direction"
+                value={selectedRole}
+                disabled={saving}
+                onChange={(e) => {
+                  setSelectedRole(e.target.value)
+                  setError('')
+                  setAsk(false)
+                }}
+              >
+                <option value="">自动识别 · {p.detectedRole || '暂未识别'}</option>
+                {resume.roleOptions.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="secondary"
+                onClick={updateRole}
+                disabled={saving || selectedRole === original}
+              >
+                {saving ? '更新中…' : '更新推荐'}
+              </button>
+            </div>
+            <small>
+              {selectedRole === original
+                ? (p.roleSource ? '当前依据 · ' + p.roleSource + '。' : '') +
+                  '可手动调整，更换简历后恢复自动识别。'
+                : '会清空当前勾选并重新搜岗。简历原件、收藏和投递记录不变。'}
+            </small>
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
         <h3>识别到的技能</h3>
         <div className="tags wrap">
           {p.skills.map((k) => (
@@ -248,11 +302,15 @@ export function Profile({ resume, close, upload, remove }) {
         )}
       </div>
       <div className="modal-footer">
-        <button className="text danger" onClick={() => (ask ? remove() : setAsk(true))}>
+        <button
+          className="text danger"
+          disabled={saving}
+          onClick={() => (ask ? remove() : setAsk(true))}
+        >
           <Trash2 />
           {ask ? '确认移除' : '移除简历'}
         </button>
-        <button className="primary" onClick={upload}>
+        <button className="primary" disabled={saving} onClick={upload}>
           <Upload />
           更换简历
         </button>

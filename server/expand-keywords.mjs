@@ -1,5 +1,6 @@
 import { assertNoName, resolveTerms } from '../shared/job-terms.mjs'
 import { InputError } from './resume.mjs'
+import { embeddedRole } from './embedded.mjs'
 
 // Keys correspond to the directions identified by analyzeResume. These terms
 // broaden searches only. They are not treated as skills or scoring evidence.
@@ -34,7 +35,7 @@ const related = new Map([
   ['教师', '老师 课程研发 教研员'],
   ['护理', '护理人员 临床护理'],
   ['机械工程师', '机械研发 机械设计工程师 结构设计'],
-  ['嵌入式工程师', '嵌入式开发 固件工程师 单片机开发'],
+  [embeddedRole, '嵌入式开发 单片机开发 MCU开发 BSP开发'],
   ['硬件工程师', '硬件开发 硬件设计 电子研发'],
   ['电气工程师', '电气设计 电气自动化 PLC工程师'],
   ['物流专员', '物流管理 供应链专员 物流专员'],
@@ -47,7 +48,8 @@ export function expandKeywords(profile) {
     const term = raw.normalize('NFKC').trim()
     // The parser supplies public job terms. Reject contact details even when
     // a malformed profile is passed in place of the parser's output.
-    if (!/^[\p{Script=Han}A-Za-z+#]{1,24}$/u.test(term) || term === profile.name) return
+    if (!/^(?:[\p{Script=Han}A-Za-z+#]{1,24}|STM32|ESP32)$/u.test(term) || term === profile.name)
+      return
     const key = term.toLowerCase()
     if (!terms.has(key)) terms.set(key, term)
   }
@@ -57,6 +59,17 @@ export function expandKeywords(profile) {
 
   const appProfile = ['ai应用', '智能体', '大模型', 'ai产品'].every((word) => terms.has(word))
   const role = profile.role || (appProfile && 'AI应用工程师')
+  if (role === embeddedRole) {
+    add('嵌入式软件')
+    add('固件工程师')
+    if (terms.has('嵌入式linux')) {
+      for (const word of ['BSP开发', 'Linux内核', '嵌入式驱动', '嵌入式开发']) add(word)
+    }
+    for (const skill of ['STM32', 'ESP32', 'RTOS', 'BSP', 'AUTOSAR', 'Bootloader']) {
+      if (profile.skills?.includes(skill)) add(skill)
+    }
+    if (profile.skills?.includes('Linux')) add('嵌入式Linux')
+  }
   related.get(role)?.split(' ').forEach(add)
   return [...terms.values()]
 }

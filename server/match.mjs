@@ -1,3 +1,12 @@
+import {
+  embeddedRole,
+  embeddedTitle,
+  embeddedSkills,
+  strongEmbeddedSkills,
+  embeddedFit,
+  embeddedKeywords,
+} from './embedded.mjs'
+
 // Only these public job-search terms can leave the resume parser. No names,
 // filenames, contact details or free-form text are used as search queries.
 const fields = [
@@ -201,11 +210,11 @@ const fields = [
     'SolidWorks AutoCAD 机械设计',
   ],
   [
-    '嵌入式工程师',
-    /嵌入式|单片机|固件开发|Embedded/i,
-    '工程',
-    '嵌入式 单片机 固件开发',
-    'STM32 RTOS 嵌入式 单片机',
+    embeddedRole,
+    null,
+    '嵌入式',
+    '嵌入式 单片机 固件 MCU',
+    'STM32 RTOS 嵌入式 单片机 MCU 固件 BSP Bootloader ESP32 AUTOSAR 驱动开发',
   ],
   [
     '硬件工程师',
@@ -269,8 +278,7 @@ const aliases = new Map([
   ['PowerBI', /\bpower\s*bi\b/i],
   ['Photoshop', /\b(?:photoshop|ps)\b/i],
   ['OpenCV', /\bopencv\d?\b/i],
-  ['STM32', /\bstm32\w*/i],
-  ['RTOS', /\b(?:free)?rtos\b/i],
+  ...embeddedSkills,
 ])
 const extraSkills =
   '知识库 智能客服 数据治理 多模态 向量数据库 推荐系统 对话系统 图像处理 LangGraph Coze MCP Transformer LoRA DeepSeek Claude Cursor GPT FastAPI Flask NumPy Pandas Scikit-learn Node.js MongoDB PostgreSQL PHP Rust .NET 小程序 OCR XMind Excel Office Markdown SOP'
@@ -292,7 +300,14 @@ const clean = (text) =>
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
 const compact = (text) => clean(text).replace(/\s+/g, '')
-const fieldFor = (text) => fields.find((f) => f.pattern.test(text) || f.pattern.test(compact(text)))
+export const roleOptions = fields.map((f) => f.role)
+const embedded = fields.find((f) => f.role === embeddedRole)
+const fieldFor = (text) => {
+  if (!text) return
+  const joined = compact(text)
+  if (embeddedTitle(text) || embeddedTitle(joined)) return embedded
+  return fields.find((f) => f.pattern && (f.pattern.test(text) || f.pattern.test(joined)))
+}
 const intersection = (a, b) => a.filter((x) => b.includes(x))
 const bestBySkills = (skills) => {
   let field,
@@ -396,14 +411,18 @@ function educationInfo(lines, now) {
       .trim()
       .split(/\s+/)[0]
     if (/^[\u4e00-\u9fa5A-Za-z]{2,24}$/.test(token)) major = token
-    else if (/^[\u4e00-\u9fa5]{2,20}(工程|科学|技术|管理|学|设计|专业)$/.test(lines[row.i + 1] || ''))
+    else if (
+      /^[\u4e00-\u9fa5]{2,20}(工程|科学|技术|管理|学|设计|专业)$/.test(lines[row.i + 1] || '')
+    )
       major = lines[row.i + 1].replace(/专业$/, '')
   }
   const educationDate =
     row?.line.match(
       /(?:19|20)\d\d[./年-]\d{1,2}月?\s*(?:~|至|—|–|--?|到)\s*((?:19|20)\d\d)[./年-](\d{1,2})/,
-    ) || lines.join('\n').match(/(?:预计毕业|毕业时间|毕业日期)\s*:?\s*((?:19|20)\d\d)[./年-](\d{1,2})/)
-  const graduationYear = Number(educationDate?.[1] || explicit(lines, /((?:19|20)\d\d)\s*届/)) || null
+    ) ||
+    lines.join('\n').match(/(?:预计毕业|毕业时间|毕业日期)\s*:?\s*((?:19|20)\d\d)[./年-](\d{1,2})/)
+  const graduationYear =
+    Number(educationDate?.[1] || explicit(lines, /((?:19|20)\d\d)\s*届/)) || null
   const graduated = educationDate
     ? now.getFullYear() * 12 + now.getMonth() >= graduationYear * 12 + Number(educationDate[2]) - 1
     : row && /在读|至今/.test(row.line)
@@ -416,8 +435,10 @@ function educationInfo(lines, now) {
 // periods so a portfolio spanning several years does not imply employment.
 function experienceYears(lines, now) {
   const number =
-    explicit(lines, /(\d{1,2}(?:\.\d)?)\s*年(?:以上)?(?:相关|行业|全职)?(?:工作|从业|开发|职场)?经验/) ||
-    explicit(lines, /(?:工作年限|工作经验|工龄|从业年限)\s*:?\s*(\d{1,2}(?:\.\d)?)\s*年/)
+    explicit(
+      lines,
+      /(\d{1,2}(?:\.\d)?)\s*年(?:以上)?(?:相关|行业|全职)?(?:工作|从业|开发|职场)?经验/,
+    ) || explicit(lines, /(?:工作年限|工作经验|工龄|从业年限)\s*:?\s*(\d{1,2}(?:\.\d)?)\s*年/)
   if (number !== undefined) return Number(number)
   const ranges = []
   const today = now.getFullYear() * 12 + now.getMonth()
@@ -433,7 +454,9 @@ function experienceYears(lines, now) {
     )
       work = true
     if (
-      /^(?:项目|专业技能|实习|教育|学术|在校|技能|个人作品|证书|自我评价|projects|education)/i.test(line)
+      /^(?:项目|专业技能|实习|教育|学术|在校|技能|个人作品|证书|自我评价|projects|education)/i.test(
+        line,
+      )
     )
       work = false
     if (
@@ -458,17 +481,28 @@ function experienceYears(lines, now) {
   return Math.floor((total * 10) / 12) / 10
 }
 
-export function analyzeResume(text, filename = '', now = new Date()) {
+function intentText(lines) {
+  const label =
+    /(?:求职意向|求职方向|意向岗位|期望职位|意向职位|应聘岗位|应聘职位|目标岗位|期望岗位|求职岗位|目标职位|意向工作|应聘方向|期望方向|意向职位名称|desired (?:role|position)|target (?:role|position)|job objective)\s*[:：]?\s*(.*)/i
+  for (const [i, line] of lines.entries()) {
+    const match = line.match(label) || compact(line).match(label)
+    if (!match) continue
+    const text = (match[1] || lines[i + 1] || '').slice(0, 100)
+    for (const part of text.split(/[|,;，、]/)) {
+      if (fieldFor(part)) return part
+    }
+  }
+  return ''
+}
+
+export function analyzeResume(text, filename = '', now = new Date(), selectedRole = '') {
   const source = clean(text)
   const lines = source
     .split(/[\r\n]+/)
     .map((s) => s.trim())
     .filter(Boolean)
   const skills = extractSkills(source)
-  const intent = explicit(
-    lines,
-    /(?:求职意向|求职方向|意向岗位|期望职位|意向职位|应聘岗位|应聘职位|目标岗位|期望岗位|求职岗位|目标职位|意向工作)\s*:?\s*(.{1,60})/,
-  )
+  const intent = intentText(lines)
   const title = lines.find(
     (s) =>
       s.length <= 100 &&
@@ -478,11 +512,34 @@ export function analyzeResume(text, filename = '', now = new Date()) {
       ) &&
       fieldFor(s),
   )
-  const field = fieldFor(intent || '') || fieldFor(title || '') || bestBySkills(skills)
-  const keywords = field ? [...field.keywords] : []
+  const intended = fieldFor(intent)
+  const prior = fieldFor(title)
+  // An explicit career change wins over work history. Generic historical
+  // software titles alone must not erase evidence in the project section.
+  const specialist =
+    !intended &&
+    (!prior || prior.role === '软件工程师') &&
+    strongEmbeddedSkills(
+      extractSkills(lines.filter((line) => !/课程|选修|主修/.test(line)).join('\n')),
+    )
+  const detected = intended || (specialist && embedded) || prior || bestBySkills(skills)
+  const override = fields.find((f) => f.role === selectedRole)
+  const field = override || detected
+  const keywords =
+    field === embedded
+      ? embeddedKeywords(skills, override ? '' : intent || title || '')
+      : field
+        ? [...field.keywords]
+        : []
+  if (field === embedded) {
+    const order = [...embedded.skills, 'C语言', 'C++', 'Linux', 'ARM', 'SPI', 'I2C', 'UART', 'CAN']
+    const rank = (s) => (order.includes(s) ? order.indexOf(s) : order.length)
+    skills.sort((a, b) => rank(a) - rank(b))
+  }
   if (field?.role === '后端开发工程师') {
     const languages = skills.filter((s) => ['Java', 'Python', 'Go', 'PHP', 'C++'].includes(s))
-    const language = languages.find((s) => aliases.get(s).test(intent || title || '')) || languages[0]
+    const language =
+      languages.find((s) => aliases.get(s).test(intent || title || '')) || languages[0]
     if (language) keywords.unshift(language + '开发')
   }
   return {
@@ -490,6 +547,16 @@ export function analyzeResume(text, filename = '', now = new Date()) {
     city: findCity(lines),
     ...educationInfo(lines, now),
     role: field?.role || '',
+    detectedRole: detected?.role || '',
+    roleSource: override
+      ? '手动指定'
+      : intended
+        ? '求职意向'
+        : !specialist && prior
+          ? '职位经历'
+          : field
+            ? '技能与项目'
+            : '',
     skills,
     keywords: keywords.slice(0, 4),
     years: experienceYears(lines, now),
@@ -647,14 +714,16 @@ function jobRequirements(job, title, desc) {
   // University postings sometimes only contain "专业要求：数据分析".
   // A field of study alone is not evidence of a required practical skill.
   const skillsText = [...firmTitle, ...firmParts]
-    .filter((s) => !/专业要求:|(?:相关|等)专业|专业毕业|专业$/.test(s))
+    .filter((s) => !/专业要求:|(?:相关|等)专业|专业毕业|专业$|公司简介|主营业务|主营产品/.test(s))
     .join('\n')
   return { neededYears, required, openDegree, batches, acceptsGraduates, studentsOnly, skillsText }
 }
 
 export function matchJob(profile, job) {
   const title = clean(job.title),
-    desc = clean(job.description)
+    // The fallback card repeats title, company and location as "description".
+    // Company names must not count as evidence of the work being advertised.
+    desc = /^职位列表信息\s*·/.test(job.description) ? '' : clean(job.description)
   const tags = Array.isArray(job.tags) ? job.tags.filter((s) => !optional.test(s)) : []
   const skills = Array.isArray(profile.skills) ? profile.skills : []
   const keywords = Array.isArray(profile.keywords) ? profile.keywords : []
@@ -674,7 +743,8 @@ export function matchJob(profile, job) {
   )
   matched.sort((a, b) => firstMention.get(a) - firstMention.get(b))
   const missing = requested.filter((s) => !covered(s))
-  const target = fieldFor(profile.role) || bestBySkills(skills)
+  const target =
+    fields.find((f) => f.role === profile.role) || fieldFor(profile.role) || bestBySkills(skills)
   const namedPosition = fieldFor(title)
   const position = namedPosition || bestBySkills(requested)
   const terms = keywords.filter(
@@ -686,6 +756,19 @@ export function matchJob(profile, job) {
   const agreement = direct || (target && namedPosition && target === namedPosition)
   const related = target && position && target.family === position.family
   const common = position ? intersection(position.skills, skills).length : 0
+  const evidence = target === embedded ? embeddedFit(title, desc, requested) : ''
+  // The general salary/location/qualification points and one shared tool
+  // should never be enough to recommend a job in an unrelated occupation.
+  const directionMatch =
+    !target ||
+    (target === embedded
+      ? evidence !== 'other'
+      : !!(
+          agreement ||
+          hasTerm ||
+          related ||
+          (!namedPosition && intersection(target.skills, requested).length >= 2)
+        ))
   const titleScore =
     direct || (agreement && terms.includes(keywords[0]))
       ? 35
@@ -703,12 +786,16 @@ export function matchJob(profile, job) {
                   ? 5
                   : 0
   let direction = agreement ? titleScore : Math.min(30, titleScore + Math.min(6, common * 2))
+  if (evidence === 'title') direction = 35
+  if (evidence === 'description') direction = 26
+  if (!directionMatch) direction = 0
 
   // Two signals reward coverage and depth separately. One shared tag alone
   // cannot give a perfect skill score. An empty posting supplies no evidence.
-  const skillScore = requested.length
+  const coverage = requested.length
     ? Math.round((20 * matched.length) / requested.length + 4 * Math.min(matched.length, 5))
     : 0
+  const skillScore = directionMatch ? coverage : Math.min(8, coverage)
   const years = Number.isFinite(profile.years) && profile.years >= 0 ? profile.years : null
   const expScore =
     neededYears == null
@@ -821,13 +908,17 @@ export function matchJob(profile, job) {
     { label: '工作地点', value: locationScore, max: 5 },
   ]
   const reasons = [
-    agreement
-      ? '岗位与简历中的职业方向一致'
-      : hasTerm
-        ? '岗位名称包含求职关键词'
-        : related
-          ? '岗位与简历方向相关，职责侧重有所不同'
-          : '岗位方向与简历的直接关联较少',
+    !directionMatch
+      ? '岗位与' + target.role + '方向关联较弱，仅凭通用技能或工作地点不计入方向匹配'
+      : evidence === 'description'
+        ? '职位名称较宽泛，岗位职责或技术标签指向嵌入式开发'
+        : evidence === 'title' || agreement
+          ? '岗位与简历中的职业方向一致'
+          : hasTerm
+            ? '岗位名称包含求职关键词'
+            : related
+              ? '岗位与简历方向相关，职责侧重有所不同'
+              : '岗位方向与简历的直接关联较少',
     matched.length
       ? '匹配技能有' + matched.slice(0, 5).join('、')
       : requested.length
@@ -843,6 +934,8 @@ export function matchJob(profile, job) {
   if (positives.length) reasons.push(positives.join('，'))
   return {
     score: breakdown.reduce((sum, item) => sum + item.value, 0),
+    directionMatch,
+    ...(evidence === 'description' && { directionNote: '嵌入式职责' }),
     matched,
     missing,
     blockers,

@@ -66,7 +66,8 @@ const modes = [
   ['', '全部岗位'],
 ]
 const channel = (j) => (isBoss(j) ? 'boss' : j.email ? 'mail' : 'web')
-const preferredChannel = (jobs) => (jobs.some((j) => isBoss(j) && j.score >= 50) ? 'boss' : '')
+const preferredChannel = (jobs) =>
+  jobs.some((j) => isBoss(j) && j.directionMatch !== false && j.score >= 50) ? 'boss' : ''
 const sorts = [
   ['match', '匹配度优先'],
   ['salary', '薪资优先'],
@@ -110,6 +111,7 @@ function App() {
   const [onlyLive, setOnlyLive] = useState(true)
   const [prefs, setPrefs] = useState(getPrefs)
   const [fresh, setFresh] = useState(false)
+  const [focused, setFocused] = useState(true)
   function changePrefs(value) {
     changeFilter(setPrefs, persistPrefs(value))
   }
@@ -223,18 +225,30 @@ function App() {
   const account = () => (resume ? setModal({ type: 'profile' }) : upload())
   async function changeResume(f) {
     const s = f ? await api('resume', f) : await api('resume/remove', { version: resume.version })
+    replaceResumeState(s)
+  }
+  async function changeDirection(selectedRole) {
+    const s = await api('resume/direction', { version: resume.version, selectedRole })
+    replaceResumeState(s, true)
+  }
+  function replaceResumeState(s, sameFile = false) {
     ++seq.current
     setBusy(false)
     setStatus(null)
     setState(s)
     close()
     go(0)
-    setMail(emptyMail)
-    if (f) {
+    if (!sameFile) setMail(emptyMail)
+    setFocused(true)
+    if (s.resume) {
       setMode(preferredChannel(s.jobs))
-      notice('简历解析成功，正在匹配岗位')
+      notice(
+        s.resume.profile.role
+          ? '正在按“' + s.resume.profile.role + '”重新匹配岗位'
+          : '暂未识别求职方向，请输入职位词搜索',
+      )
       search(s.resume, prefer)
-      if (s.pilot?.loggedIn) {
+      if (s.pilot?.loggedIn && s.resume.bossKeywords.length) {
         setMode('boss')
         toggleLive(true)
         pilot
@@ -248,6 +262,16 @@ function App() {
       }
     } else notice('已移除简历')
   }
+  if (pilot.stale)
+    return (
+      <div className="loading" role="alert">
+        <img alt="" src="/mark.svg" />
+        <p>简历或推荐方向已在其他窗口更新，请重新载入后再选岗位。</p>
+        <button className="secondary" onClick={() => window.location.reload()}>
+          载入当前简历
+        </button>
+      </div>
+    )
   if (!state)
     return (
       <div className="loading">
@@ -265,10 +289,7 @@ function App() {
       </div>
     )
   const { jobs, records, pins } = state
-  const byId = Object.assign(
-    Object.create(null),
-    Object.fromEntries(records.map((r) => [r.id, r])),
-  )
+  const byId = Object.assign(Object.create(null), Object.fromEntries(records.map((r) => [r.id, r])))
   const done = (j) => byId[j.id] && (byId[j.id].status !== 'failed' || byId[j.id].needsReview)
   const cities = [
     [prefer, prefer],
@@ -286,7 +307,7 @@ function App() {
     return false
   }
   const fits = preferenceTest(prefs)
-  const bossFits = preferenceTest(prefs, exclude)
+  const explainedFits = preferenceTest(prefs, exclude)
   const localQuery = compact(query.trim())
   const savedIds = new Set(pins)
   const pool = jobs.filter((j) => {
@@ -294,7 +315,9 @@ function App() {
     if (activeList && boss && !sessionJobs.has(j.id)) return false
     if (activeList && boss && newJobs && !newJobs.has(j.id)) return exclude('非新增')
     if (tab === 1 && !savedIds.has(j.id)) return false
-    const explain = tab === 0 && mode === 'boss' && boss
+    const explain = tab === 0 && (!mode || channel(j) === mode)
+    if (tab === 0 && p?.role && focused && j.directionMatch === false)
+      return explain && exclude('其他方向')
     if (city && city !== prefer && !j.city.includes(city)) return explain && exclude('工作城市')
     if (
       localQuery &&
@@ -304,7 +327,7 @@ function App() {
     )
       return explain && exclude('搜索词')
     if (tab === 1) return true
-    if (!(explain ? bossFits : fits)(j, done(j))) return false
+    if (!(explain ? explainedFits : fits)(j, done(j))) return false
     if (
       j.score >= prefs.minimum ||
       (!activeList && j.addedAt && !j.fromSearch && prefs.minimum === 40)
@@ -357,7 +380,7 @@ function App() {
       !pilot.info?.connected &&
       v &&
       v !== prefer &&
-      !jobs.some((j) => isBoss(j) && j.city.includes(v))
+      !jobs.some((j) => isBoss(j) && j.city.includes(v) && (!focused || j.directionMatch !== false))
     ) {
       setMode('')
       notice('本地暂无该城市的 BOSS 职位，已切换到全部渠道。')
@@ -580,6 +603,9 @@ function App() {
                   </div>
                   {tab === 0 && (
                     <JobFilters
+                      role={p.role}
+                      focused={focused}
+                      setFocused={(value) => changeFilter(setFocused, value)}
                       prefs={prefs}
                       hidden={hidden}
                       change={changePrefs}
@@ -627,6 +653,14 @@ function App() {
                             <button className="job-title" title={j.title}>
                               {j.title}
                             </button>
+                            {j.directionNote && (
+                              <span
+                                className="direction-note"
+                                title="职位名称较宽泛，点击查看职责和技术标签"
+                              >
+                                {j.directionNote}
+                              </span>
+                            )}
                             {!!j.blockers?.length && (
                               <span
                                 className="fit-flag"
@@ -698,10 +732,15 @@ function App() {
                         detail={
                           query && !tab
                             ? '按回车联网搜索这个关键词，或调整筛选条件。'
-                            : '尝试更换城市、投递方式或搜索关键词。'
+                            : !tab && p.role && focused && hidden.has('其他方向')
+                              ? '当前方向为' +
+                                p.role +
+                                '。可在搜索设置中补充职位词，或取消“只看简历方向”并调低最低分。'
+                              : '尝试更换城市、投递方式或搜索关键词。'
                         }
                         action={() => {
                           reset()
+                          setFocused(true)
                           if (!tab) changePrefs(standard)
                           toggleLive(false)
                         }}
@@ -808,6 +847,9 @@ function App() {
             </p>
             <h3>匹配分如何计算</h3>
             <p>
+              先识别简历上的求职意向，再参考职位经历和项目技能。“只看简历方向”默认开启，其他方向的岗位不会被选入投递清单。收藏和历史记录不受影响。
+            </p>
+            <p>
               岗位适配 35 分、技能 40 分、经验 10 分、学历 10 分、城市 5
               分。广州、深圳均有城市加分。默认推荐 40 分及以上岗位，同分优先显示 BOSS
               直聘岗位。点开职位可查看每项得分，匹配分不能预测录用概率。
@@ -835,6 +877,7 @@ function App() {
       {modal?.type === 'profile' && (
         <Profile
           resume={resume}
+          changeDirection={changeDirection}
           close={close}
           upload={upload}
           remove={() => changeResume(null).catch((e) => notice(e.message))}
