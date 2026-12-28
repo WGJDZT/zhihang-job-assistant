@@ -46,6 +46,8 @@ import { JobFilters, getPrefs, persistPrefs } from './job-filters.jsx'
 import { monthlySalary, preferenceTest, standard } from './job-filters.js'
 import { preferred as prefer } from '../shared/search-plan.mjs'
 import { portals, portalKey } from '../shared/portals.mjs'
+import { portalCounts } from './portal-search'
+import { PortalSummary, PublicProgress, usePublicSearch } from './portal-panel'
 import './style.css'
 import './panels.css'
 import './automation.css'
@@ -87,67 +89,6 @@ const salary = (job) => {
   return salaryMemo.get(job)
 }
 
-function PortalSummary({ status, mode, busy, retry, terms, extend }) {
-  const sources = status?.sources?.filter((s) => s.portal === mode) || []
-  const errors = [...new Set(sources.map((s) => s.error).filter(Boolean))]
-  const more = terms.filter((word) => word !== sources[0]?.keyword)
-  return (
-    <div className="portal-status" role="status">
-      {busy ? (
-        <span>
-          <LoaderCircle className="spin" />
-          正在读取原站公开职位…
-        </span>
-      ) : sources.length ? (
-        <>
-          <strong>上次搜索「{sources[0].keyword}」</strong>
-          {sources.map((s) => (
-            <span key={s.name}>
-              {s.city} · {s.error ? '未更新' : '读取 ' + s.count + ' 个'}
-              {s.searchUrl && (
-                <a
-                  href={s.searchUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label={s.name + '原站搜索'}
-                >
-                  原站搜索
-                  <ArrowUpRight />
-                </a>
-              )}
-            </span>
-          ))}
-          <span className="portal-tip">列表含本机已保存的岗位，申请需在原站提交</span>
-          {!errors.length && !!more.length && (
-            <div className="portal-terms">
-              补搜公开岗位
-              {more.map((word) => (
-                <button key={word} onClick={() => extend(word)}>
-                  <Plus />
-                  {word}
-                </button>
-              ))}
-            </div>
-          )}
-          {errors.length > 0 && (
-            <div className="portal-error">
-              <TriangleAlert />
-              {errors.join(' ')}
-              {sources.some((s) => s.paused) && (
-                <button className="text" onClick={retry}>
-                  重新尝试
-                </button>
-              )}
-            </div>
-          )}
-        </>
-      ) : (
-        <span>输入职位词后按回车搜索，勾选岗位后可逐个在原站申请。</span>
-      )}
-    </div>
-  )
-}
-
 function App() {
   const [state, setState] = useState(null),
     [problem, setProblem] = useState('')
@@ -156,16 +97,13 @@ function App() {
     [settings, setSettings] = useState(false),
     [mail, setMail] = useState(emptyMail)
   const [selected, setSelected] = useState([]),
-    [busy, setBusy] = useState(false),
     [msg, setMsg] = useState('')
   const [city, setCity] = useState(prefer),
     [mode, setMode] = useState(''),
     [sort, setSort] = useState('match'),
     [query, setQuery] = useState('')
-  const [status, setStatus] = useState(null),
-    [amount, setAmount] = useState(15)
-  const seq = useRef(0),
-    timer = useRef(),
+  const [amount, setAmount] = useState(15)
+  const timer = useRef(),
     ready = useRef(false)
   const resume = state?.resume,
     p = resume?.profile
@@ -175,7 +113,21 @@ function App() {
   const [prefs, setPrefs] = useState(getPrefs)
   const [fresh, setFresh] = useState(false)
   const [focused, setFocused] = useState(true)
+  const [onlyRound, setOnlyRound] = useState(false)
+  const portal = portals.some(([key]) => key === mode)
+  const searcher = usePublicSearch({
+    setState,
+    notice,
+    session: state?.portalWindow,
+    resetScope: () => {
+      setOnlyRound(false)
+      if (portal) setFresh(false)
+    },
+  })
+  const { search, busy, status } = searcher
+  const counts = portal ? portalCounts(status, mode) : null
   function changePrefs(value) {
+    if (value === standard) setOnlyRound(false)
     changeFilter(setPrefs, persistPrefs(value))
   }
   function toggleLive(v) {
@@ -216,42 +168,6 @@ function App() {
     setMsg(text)
     timer.current = setTimeout(() => setMsg(''), 3900)
   }
-  async function search(r = resume, location = city, q = '', announce = false, retryPortal = '') {
-    if (!r) return
-    const number = ++seq.current
-    setBusy(true)
-    try {
-      const res = await api('search', {
-        version: r.version,
-        city: location === '远程' ? '' : location,
-        query: q,
-        ...(retryPortal && { retryPortal }),
-      })
-      if (seq.current !== number) return
-      setState((s) => {
-        // A slow public search must not remove a newer BOSS page.
-        const live = new Map(s.jobs.filter(isBoss).map((j) => [j.id, j]))
-        for (const job of res.jobs) if (isBoss(job) && !live.has(job.id)) live.set(job.id, job)
-        return { ...s, jobs: [...live.values(), ...res.jobs.filter((j) => !isBoss(j))] }
-      })
-      setStatus({
-        ...res,
-        time: new Date().toLocaleTimeString('zh-CN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
-        }),
-        keys: q ? [q] : r.profile.keywords,
-      })
-      if (res.noKeywords) notice('未能识别求职方向，请输入职位后按回车联网搜索。')
-      else if (announce) notice(res.updated ? '已更新岗位匹配结果' : '暂无新增结果，保留本地岗位。')
-      else if (res.sources.every((s) => s.error)) notice('部分渠道暂时无法连接，已保留本地岗位。')
-    } catch (e) {
-      if (seq.current === number) notice(e.message)
-    } finally {
-      if (seq.current === number) setBusy(false)
-    }
-  }
   async function init() {
     setProblem('')
     try {
@@ -271,6 +187,7 @@ function App() {
   }, [])
   function reset() {
     setFresh(false)
+    setOnlyRound(false)
     setSelected([])
     setCity(prefer)
     setMode('')
@@ -296,9 +213,7 @@ function App() {
     replaceResumeState(s, true)
   }
   function replaceResumeState(s, sameFile = false) {
-    ++seq.current
-    setBusy(false)
-    setStatus(null)
+    searcher.reset()
     setState(s)
     close()
     go(0)
@@ -380,6 +295,10 @@ function App() {
     if (activeList && boss && newJobs && !newJobs.has(j.id)) return exclude('非新增')
     if (tab === 1 && !savedIds.has(j.id)) return false
     const explain = tab === 0 && (!mode || channel(j) === mode)
+    if (portal && explain) {
+      if (onlyRound && !counts.ids.has(j.id)) return exclude('本轮以外')
+      if (fresh && !counts.newIds.has(j.id)) return exclude('非新增')
+    }
     if (tab === 0 && p?.role && focused && j.directionMatch === false)
       return explain && exclude('其他方向')
     if (city && city !== prefer && !j.city.includes(city)) return explain && exclude('工作城市')
@@ -412,8 +331,7 @@ function App() {
   const bossPanel = () => setModal({ type: 'boss' })
   function added({ id, jobs }) {
     toggleLive(false)
-    seq.current++
-    setBusy(false)
+    searcher.reset()
     setState((s) => ({ ...s, jobs }))
     go(0)
     setMode('boss')
@@ -425,7 +343,6 @@ function App() {
   const n = chosen.length,
     m = chosen.filter((j) => j.email).length,
     b = chosen.filter(isBoss).length
-  const portal = portals.some(([key]) => key === mode)
   const onSite = n ? !b && !m : portal || mode === 'web'
   const all = n > 0 && n === options.length
   function selectFirst(count) {
@@ -649,6 +566,7 @@ function App() {
                         aria-pressed={mode === v}
                         onClick={() => {
                           setFresh(false)
+                          setOnlyRound(false)
                           changeFilter(setMode, v)
                         }}
                       >
@@ -673,12 +591,25 @@ function App() {
                       </button>
                     )}
                   </div>
+                  {tab === 0 && !portal && busy && (
+                    <div className="portal-status">
+                      <PublicProgress searcher={searcher} />
+                    </div>
+                  )}
                   {tab === 0 && portal && (
                     <PortalSummary
-                      status={status}
+                      searcher={searcher}
                       mode={mode}
-                      busy={busy}
-                      retry={() => search(resume, city, query.trim() || status.keys[0], true, mode)}
+                      session={state.portalWindow}
+                      control={(action, key, source) =>
+                        searcher.control(resume.version, action, key, source)
+                      }
+                      counts={counts}
+                      onlyRound={onlyRound}
+                      changeRound={(v) => changeFilter(setOnlyRound, v)}
+                      retry={() =>
+                        search(resume, city, query.trim() || status?.keys?.at(-1) || '', true, mode)
+                      }
                       terms={p.keywords || []}
                       extend={(word) => {
                         changeFilter(setQuery, '')
@@ -698,7 +629,11 @@ function App() {
                       fresh={fresh}
                       setFresh={(v) => changeFilter(setFresh, v)}
                       newCount={
-                        activeList && mode === 'boss' ? (pilot.info.newIds || []).length : null
+                        activeList && mode === 'boss'
+                          ? (pilot.info.newIds || []).length
+                          : portal && counts.ids.size
+                            ? counts.newIds.size
+                            : null
                       }
                     />
                   )}
@@ -926,7 +861,8 @@ function App() {
             <h3>其他渠道搜索词</h3>
             <p>{status?.keys?.join('、') || '尚未联网搜索'}</p>
             <p>
-              前程无忧和智联招聘按首个职位词读取每个城市的公开首页。前程无忧在“全部城市”下查询广州和深圳。切换到对应渠道可打开原站，查看搜索详情或处理验证。
+              前程无忧按每个职位词和城市最多读取 {searcher.limit}{' '}
+              页，选择“全部城市”时查广州和深圳。智联招聘读取公开首页。可在渠道内一键扩搜简历职位词，或在专用窗口登录后手动翻页，再同步当前页。
             </p>
             <h3>岗位来源</h3>
             <p>
@@ -952,6 +888,9 @@ function App() {
             </p>
             <p>
               三角图标表示简历与职位的明确要求可能有差距，可在详情中核对。勾选“隐藏门槛不符”仍会保留资料不足的岗位。
+            </p>
+            <p>
+              本轮与新增的数量均在筛选之前统计。新增指读取时尚未收录在本机岗位库的职位。全选只勾选点击时已有的岗位，后续翻页得到的岗位需要重新选择。
             </p>
             <p>
               全选和按排名勾选均包含尚未展开的岗位，跳过已有投递、正在处理及待核对发件的岗位。批量勾选将替换当前选择。

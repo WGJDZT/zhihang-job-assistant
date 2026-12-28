@@ -1,5 +1,4 @@
-import { portals } from '../shared/portals.mjs'
-import { preferred, priority } from '../shared/search-plan.mjs'
+import { portalAreas } from '../shared/portals.mjs'
 import { fetch51Jobs, job51SearchUrl } from './job51.mjs'
 import { fetchZhaopin, zhaopinSearchUrl } from './zhaopin.mjs'
 
@@ -12,18 +11,19 @@ const providers = {
 // Retrying requires an explicit click. No account cookies are imported.
 export function createPortalSearch(sites = providers) {
   const paused = new Set()
-  return async ({ keywords, city, signal, retryPortal }) => {
+  return async ({ keywords, city, signal, retryPortal, page = 1, targets }) => {
     if (retryPortal) paused.delete(retryPortal)
-    const tasks = portals.flatMap(([key, label]) => {
-      const site = sites[key]
-      // 51job's unscoped page silently picks one city using geolocation.
-      const both = city === preferred || (key === '51job' && (!city || city === '全国'))
-      return (both ? priority : [city]).map(async (place) => {
+    const tasks = portalAreas(city)
+      .filter(({ target }) => !targets || targets.includes(target))
+      .map(async ({ portal: key, label, place, target }) => {
+        const site = sites[key]
         const meta = {
           portal: key,
+          target,
+          page,
           name: label + '（' + (place || '全国') + '）',
           city: place || '全国',
-          searchUrl: site.search(keywords[0], place),
+          searchUrl: site.search(keywords[0], place, page),
           keyword: keywords[0],
           count: 0,
         }
@@ -37,6 +37,7 @@ export function createPortalSearch(sites = providers) {
           const { jobs, sources } = await site.read({
             keywords: [keywords[0]],
             city: place,
+            page,
             signal,
           })
           const source = sources[0]
@@ -44,14 +45,21 @@ export function createPortalSearch(sites = providers) {
           return {
             jobs,
             sources: [
-              { ...meta, count: jobs.length, error: source?.error, paused: source?.paused },
+              {
+                ...meta,
+                count: jobs.length,
+                ids: jobs.map((j) => j.id),
+                error: source?.error,
+                paused: source?.paused,
+                moreReason: source?.moreReason,
+                hasMore: source?.hasMore === true,
+              },
             ],
           }
         } catch {
           return empty(label + '暂时无法连接。')
         }
       })
-    })
     const results = await Promise.all(tasks)
     return { jobs: results.flatMap((r) => r.jobs), sources: results.flatMap((r) => r.sources) }
   }

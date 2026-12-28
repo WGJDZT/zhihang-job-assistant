@@ -385,6 +385,27 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
   assert.ok(secJob)
   assert.equal(secJob.listUrl, undefined)
 
+  const version = uploadedState.resume.version
+  assert.equal(uploadedState.portalWindow, null)
+  for (const [path, fields] of [
+    ['search', { page: 2 }],
+    ['search', { page: 6, targets: ['51job@广州'] }],
+    ['search', { page: 2, targets: ['51job@深圳'] }],
+    ['search', { page: 2, targets: ['https://example.org'] }],
+    ['search', { page: 2, targets: ['51job@广州'], retryPortal: '51job' }],
+    ['portal/window', { action: 'open', portal: 'unknown', keyword: '开发' }],
+    ['portal/window', { action: 'open', portal: '51job', keyword: 'jobs@example.org' }],
+    ['portal/window', { action: 'sync', portal: 'zhaopin' }],
+    ['portal/window', { action: 'open', portal: 'zhaopin', keyword: '开发', version: 'stale' }],
+  ]) {
+    const result = await fetch(base + '/api/' + path, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ version, city: '广州', ...fields }),
+    })
+    assert.equal(result.status, 400)
+  }
+
   // Malformed URI filename & malformed JSON return 400 (not 500).
   const badNameRes = await fetch(base + '/api/resume', {
     method: 'POST',

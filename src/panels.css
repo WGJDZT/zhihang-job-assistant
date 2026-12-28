@@ -1042,15 +1042,18 @@ summary {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 22px;
-  padding: 12px 22px;
+  gap: 10px 20px;
+  padding: 14px 22px;
   color: #516481;
   background: #f7faff;
   border-bottom: 1px solid #e8edf6;
   font-size: 13px;
 }
-.portal-status strong {
+.portal-status strong,
+.portal-session span,
+.portal-progress span {
   overflow-wrap: anywhere;
+  min-width: 0;
   font-weight: 600;
 }
 .portal-status span,
@@ -1072,9 +1075,77 @@ summary {
   height: 15px;
   flex-shrink: 0;
 }
-.portal-tip {
+.portal-topline,
+.portal-progress,
+.portal-cities,
+.portal-cities > div,
+.portal-session,
+.page-limit,
+.portal-status button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.portal-topline,
+.portal-progress,
+.portal-cities,
+.portal-session {
+  width: 100%;
+}
+.portal-topline strong {
+  color: #233c63;
+}
+.portal-progress {
+  color: #225cc6;
+  gap: 8px;
+}
+.portal-progress button,
+.page-limit {
   margin-left: auto;
+}
+.portal-status button,
+.page-limit {
+  gap: 5px;
+  color: #2459ac;
   font-size: 12px;
+}
+.portal-status button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.portal-status button:hover:not(:disabled) {
+  color: #143c88;
+}
+.portal-filter,
+.page-limit select,
+.portal-session button {
+  padding: 4px 8px;
+  border: 1px solid #d6e4fb;
+  border-radius: 6px;
+  background: white;
+  color: #2857a3;
+}
+.portal-filter.active {
+  border-color: #95baff;
+  color: #154dce;
+  background: #e5efff;
+}
+.portal-cities {
+  gap: 7px 32px;
+  font-size: 12px;
+}
+.portal-cities > div {
+  gap: 4px 10px;
+}
+.portal-help {
+  font-size: 12px;
+  color: #516481;
+}
+.portal-session {
+  font-size: 12px;
+  border-top: 1px solid #dde8f8;
+  padding-top: 10px;
 }
 .portal-terms,
 .portal-terms button {
@@ -1096,6 +1167,12 @@ summary {
 }
 .portal-terms button:hover {
   background: #dce9ff;
+}
+.portal-terms .expand-all {
+  background: #dfebff;
+  color: #124db1;
+  font-weight: 600;
+  margin-right: 6px;
 }
 .portal-error {
   width: 100%;
@@ -1222,8 +1299,13 @@ summary {
   .portal-status strong {
     width: 100%;
   }
-  .portal-tip {
+  .page-limit {
     margin-left: 0;
+  }
+  .portal-topline,
+  .portal-terms,
+  .portal-cities > div {
+    gap: 6px 8px;
   }
 }
 @media (max-width: 510px) {

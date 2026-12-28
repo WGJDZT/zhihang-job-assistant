@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core'
 import { resolveTerms } from '../shared/job-terms.mjs'
+import { pageChoices } from '../shared/portals.mjs'
 
 // Area codes and city paths from 51job's public city directory.
 const cities = {
@@ -62,10 +63,12 @@ const base = 'https://we.51job.com/pc/search'
 const unknown = '未注明'
 const cache = new Map()
 
-export function job51SearchUrl(word, city) {
+export function job51SearchUrl(word, city, page = 1) {
+  if (!pageChoices.includes(page)) return ''
   if (!Object.hasOwn(cities, city)) return ''
   try {
     const keyword = resolveTerms([], [], [word])[0]
+    // The public pager changes the rendered list, not the address bar.
     return base + '?' + new URLSearchParams({ jobArea: cities[city][0], keyword, searchType: '2' })
   } catch {
     return ''
@@ -74,7 +77,7 @@ export function job51SearchUrl(word, city) {
 
 // Runs inside an isolated browser page. Read only rendered cards. In the
 // current layout the title is a span and the only anchor is the company.
-export function read51Page() {
+export function read51Page(turn) {
   const visible = (el) =>
     !!el?.getClientRects().length && getComputedStyle(el).visibility === 'visible'
   const text = (el) => (visible(el) ? el.innerText.trim().replace(/\s+/g, ' ') : '')
@@ -82,7 +85,7 @@ export function read51Page() {
   if (
     location.origin !== 'https://we.51job.com' ||
     location.pathname !== '/pc/search' ||
-    /滑动验证|访问验证|安全验证|访问过于频繁|操作过于频繁|请完成验证|验证码登录|扫码登录后|请先登录|登录后才能|请按住滑块/.test(
+    /滑动验证|访问验证|安全验证|访问过于频繁|操作过于频繁|请完成验证|验证码登录|扫码登录后|请先登录|登录后才能|请按住滑块|请登录后查看|登录后查看更多|滑块验证/.test(
       document.title + '\n' + body,
     ) ||
     [...document.querySelectorAll('iframe[src*="captcha"], [role="dialog"], .el-dialog')].some(
@@ -90,33 +93,52 @@ export function read51Page() {
     )
   )
     return { paused: true }
+  if ([...document.querySelectorAll('.el-loading-mask')].some(visible)) return false
+  const pager = [...document.querySelectorAll('.el-pagination')].find(visible)
+  const current = text(pager?.querySelector('li.number.active'))
+  const page = /^\d+$/.test(current) ? Number(current) : null
+  const next = pager?.querySelector('button.btn-next')
+  const hasMore = visible(next)
+    ? !next.disabled &&
+      !next.classList.contains('disabled') &&
+      next.getAttribute('aria-disabled') !== 'true'
+    : undefined
   const cards = [...document.querySelectorAll('.joblist-item')].filter(visible).slice(0, 20)
   if (!cards.length && /验证码|扫码登录|短信登录|登录后查看|滑块验证/.test(body))
     return { paused: true }
   if (!cards.length)
     return /暂无相关职位|没有找到相关职位|没有找到符合条件的职位|暂无匹配的职位/.test(body)
-      ? { cards: [] }
+      ? { cards: [], page, hasMore: false }
       : false
-  return {
-    cards: cards.map((el) => {
-      const title = el.querySelector('.jname')
-      const link = title?.closest('a[href]') || title?.querySelector('a[href]')
-      let id = ''
-      try {
-        const raw = el.querySelector('.joblist-item-job[sensorsdata]')?.getAttribute('sensorsdata')
-        if (raw && raw.length <= 16384) id = String(JSON.parse(raw).jobId || '')
-      } catch {}
-      return {
-        id,
-        href: link?.href || '',
-        title: text(title),
-        company: text(el.querySelector('.cname')),
-        area: text(el.querySelector('.area .shrink-0') || el.querySelector('.area')),
-        salary: text(el.querySelector('.sal')),
-        tags: [...el.querySelectorAll('.tags .tag')].slice(0, 24).map(text).filter(Boolean),
-      }
-    }),
-  }
+  if (turn && page !== turn.target) return false
+  const rows = cards.map((el) => {
+    const title = el.querySelector('.jname')
+    const link = title?.closest('a[href]') || title?.querySelector('a[href]')
+    let id = ''
+    try {
+      const raw = el.querySelector('.joblist-item-job[sensorsdata]')?.getAttribute('sensorsdata')
+      if (raw && raw.length <= 16384) id = String(JSON.parse(raw).jobId || '')
+    } catch {}
+    return {
+      id,
+      href: link?.href || '',
+      title: text(title),
+      company: text(el.querySelector('.cname')),
+      area: text(el.querySelector('.area .shrink-0') || el.querySelector('.area')),
+      salary: text(el.querySelector('.sal')),
+      tags: [...el.querySelectorAll('.tags .tag')].slice(0, 24).map(text).filter(Boolean),
+    }
+  })
+  // The pager can highlight the new page before the old cards are replaced.
+  if (
+    turn &&
+    !rows.some((row) => {
+      const key = row.id || row.href.split(/[?#]/)[0]
+      return key && !turn.previous.includes(key)
+    })
+  )
+    return false
+  return { cards: rows, page, hasMore }
 }
 
 const clean = (value, length) =>
@@ -183,21 +205,26 @@ async function launch() {
 let browserTask
 let users = 0
 
-export async function fetch51Jobs({ keywords = [], city, signal } = {}) {
-  const url = job51SearchUrl(keywords[0], city)
-  const result = (jobs, error = '', paused = false) => ({
+export async function fetch51Jobs({ keywords = [], city, signal, page: target = 1 } = {}) {
+  const url = job51SearchUrl(keywords[0], city, target)
+  const cacheKey = JSON.stringify([url, target])
+  const result = (jobs, error = '', extra = {}) => ({
     jobs,
-    sources: [
-      { name: '前程无忧', count: jobs.length, ...(error && { error }), ...(paused && { paused }) },
-    ],
+    sources: [{ name: '前程无忧', count: jobs.length, ...(error && { error }), ...extra }],
   })
-  const blocked = () => result([], '前程无忧需要登录或验证，已暂停获取，请前往原站查看。', true)
-  if (!url) return result([], '前程无忧暂不支持该城市或职位词。')
-  const timeout = AbortSignal.timeout(10500)
+  const blocked = () =>
+    result([], '前程无忧需要登录或验证，已暂停获取，请前往原站查看。', {
+      paused: true,
+      hasMore: false,
+    })
+  const unconfirmed = () =>
+    result([], '前程无忧未能确认第 ' + target + ' 页或列表重复，已停止翻页。', { hasMore: false })
+  if (!url) return result([], '前程无忧暂不支持该城市、职位词或页码。', { hasMore: false })
+  const timeout = AbortSignal.timeout(target === 1 ? 10500 : 15000)
   const guard = signal ? AbortSignal.any([signal, timeout]) : timeout
   if (guard.aborted) return result([], '前程无忧查询已取消。')
-  const saved = cache.get(url)
-  if (saved?.until > Date.now()) return result(saved.jobs)
+  const saved = cache.get(cacheKey)
+  if (saved?.until > Date.now()) return saved.out
   if (users >= 4) return result([], '已有前程无忧查询进行中，请稍后再试。')
   // Guangzhou and Shenzhen can share one short-lived process. Each page
   // uses a separate context with no access to the user's regular browser.
@@ -214,10 +241,38 @@ export async function fetch51Jobs({ keywords = [], city, signal } = {}) {
     const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 8500 })
     if ([401, 403, 429].includes(response?.status())) return blocked()
     if (!response?.ok()) return result([], '前程无忧暂时无法连接。')
-    const handle = await page.waitForFunction(read51Page, null, { polling: 250, timeout: 8500 })
-    const data = await handle.jsonValue()
+    const read = async (turn = null) => {
+      const handle = await page.waitForFunction(read51Page, turn, {
+        polling: 200,
+        timeout: turn ? 4500 : 8500,
+      })
+      return handle.jsonValue()
+    }
+    let data = await read()
     if (data.paused) return blocked()
     guard.throwIfAborted()
+    if (data.page !== null && data.page !== 1) return unconfirmed()
+    if (target > 1) {
+      if (!data.cards.length || data.hasMore === false) return result([], '', { hasMore: false })
+      const button = page
+        .locator(
+          '.el-pagination:visible li.number:visible:not(.disabled):not([aria-disabled="true"])',
+        )
+        .filter({ hasText: new RegExp('^\\s*' + target + '\\s*$') })
+      if (data.page !== 1 || (await button.count()) !== 1) return unconfirmed()
+      const previous = data.cards.map((row) => row.id || row.href.split(/[?#]/)[0])
+      try {
+        await button.click({ timeout: 2000 })
+        data = await read({ target, previous })
+      } catch (error) {
+        guard.throwIfAborted()
+        if ((await page.evaluate(read51Page).catch(() => null))?.paused) return blocked()
+        if (error.name === 'TimeoutError') return unconfirmed()
+        throw error
+      }
+      if (data.paused) return blocked()
+      guard.throwIfAborted()
+    }
     const jobs = new Map()
     for (const card of data.cards) {
       const job = parse51Card(card, city)
@@ -226,8 +281,9 @@ export async function fetch51Jobs({ keywords = [], city, signal } = {}) {
     if (!jobs.size && data.cards.length) return result([], '未能核对职位编号或城市，请在原站查看。')
     const list = [...jobs.values()]
     if (cache.size >= 60) cache.delete(cache.keys().next().value)
-    cache.set(url, { jobs: list, until: Date.now() + 180000 })
-    return result(list)
+    const out = result(list, '', data.hasMore === undefined ? {} : { hasMore: data.hasMore })
+    cache.set(cacheKey, { out, until: Date.now() + 180000 })
+    return out
   } catch {
     return result(
       [],

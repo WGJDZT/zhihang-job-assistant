@@ -84,6 +84,19 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
   ]
   let searches = 0
   const portalQueries = []
+  const windowActions = []
+  let simulatePages = false
+  let finishSecondPage
+  const holdPage = new Promise((resolve) => {
+    finishSecondPage = resolve
+  })
+  const followingJob = {
+    ...portalJobs[0],
+    title: '第二页测试职位',
+    id: '51job-222222222',
+    score: 88,
+  }
+  const syncedJob = { ...followingJob, title: '同步测试职位', id: '51job-333333333', score: 84 }
   const updates = []
   const records = [
     { ...jobs[2], id: 'prior', status: 'waiting', filename: resume.filename, at: Date.now() },
@@ -169,6 +182,31 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
       searches++
       const request = r.request().postDataJSON()
       portalQueries.push(request)
+      if (simulatePages) {
+        const second = request.page === 2
+        if (second) await holdPage
+        const job = second ? followingJob : portalJobs[0]
+        const source = {
+          portal: '51job',
+          target: '51job@广州',
+          name: '前程无忧（广州）',
+          city: '广州',
+          keyword: '测试',
+          count: 1,
+          ids: [job.id],
+          hasMore: true,
+          searchUrl: 'https://example.org/51job',
+        }
+        return r.fulfill({
+          json: {
+            jobs: second ? [job] : state.jobs,
+            partial: second,
+            newIds: second ? [job.id] : [],
+            updated: 1,
+            sources: [source],
+          },
+        })
+      }
       const sources = ['51job', 'zhaopin'].map((portal, i) => ({
         portal,
         name: portalJobs[i].source,
@@ -179,6 +217,22 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
         ...(i && request.retryPortal !== portal && { error: '需验证', paused: true }),
       }))
       return r.fulfill({ json: { jobs: state.jobs, sources } })
+    }
+    if (p === '/api/portal/window') {
+      const action = r.request().postDataJSON()
+      windowActions.push(action)
+      const portalWindow =
+        action.action === 'close' ? null : { portal: '51job', city: '广州', keyword: '测试' }
+      return r.fulfill({
+        json: {
+          portalWindow,
+          ...(action.action === 'sync' && {
+            jobs: [syncedJob],
+            partial: true,
+            newIds: [syncedJob.id],
+          }),
+        },
+      })
     }
     if (p === '/api/apply') {
       updates.push(r.request().postDataJSON())
@@ -320,6 +374,42 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
     assert.equal(actions.length, actionCount)
   }
   await page.setViewportSize({ width: 1200, height: 870 })
+  await page.locator('.channels').getByRole('button', { name: '前程无忧' }).click()
+  const portalPanel = page.locator('.portal-status')
+  await page.getByLabel('前程无忧每词每城页数').selectOption('4')
+  simulatePages = true
+  const requestsBefore = searches
+  const second = page.waitForRequest(
+    (r) => r.url() === origin + '/api/search' && r.postDataJSON().page === 2,
+  )
+  await page.getByTitle('刷新岗位').click()
+  assert.deepEqual((await second).postDataJSON().targets, ['51job@广州'])
+  await page.locator('footer input').check()
+  await portalPanel.getByRole('button', { name: '停止搜索' }).click()
+  finishSecondPage()
+  await portalPanel.getByText(/已停止/).waitFor()
+  assert.equal(searches, requestsBefore + 2)
+  assert.equal(await rows.count(), 2)
+  assert.equal(await page.locator('.picked').count(), 1)
+  assert.ok(!(await page.locator('footer input').isChecked()))
+  assert.match(await portalPanel.innerText(), /去重后 2 个 · 新增 1 个/)
+  await page.getByRole('checkbox', { name: /仅看新增/ }).check()
+  assert.deepEqual(await rows.locator('.job-title').allTextContents(), [followingJob.title])
+  await page.getByRole('checkbox', { name: /仅看新增/ }).uncheck()
+  await portalPanel.getByRole('button', { name: '打开专用窗口' }).click()
+  await portalPanel.getByRole('button', { name: '同步当前页' }).click()
+  await rows.getByText(syncedJob.title).waitFor()
+  await portalPanel.getByRole('button', { name: '关闭窗口' }).click()
+  await portalPanel.locator('.portal-session').waitFor({ state: 'hidden' })
+  assert.deepEqual(
+    windowActions.map((a) => a.action),
+    ['open', 'sync', 'close'],
+  )
+  assert.equal(windowActions[0].keyword, '测试')
+  assert.equal(windowActions[0].city, '广州')
+  assert.equal(updates.length, 0)
+  assert.equal(actions.length, actionCount)
+  simulatePages = false
   await click('邮箱直投')
   assert.ok(await rows.first().getByRole('checkbox').isDisabled())
   await click('投递记录')

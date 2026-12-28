@@ -17,6 +17,8 @@ import {
 } from './delivery.mjs'
 import { fetchLiveJobs } from './live.mjs'
 import { createPortalSearch } from './portals.mjs'
+import { PortalWindow } from './portal-window.mjs'
+import { pageChoices, portalAreas, portals } from '../shared/portals.mjs'
 import { fetchMailJobs, mailEntries } from './mailjobs.mjs'
 import { importBoss } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
@@ -82,12 +84,14 @@ function valid(j) {
   )
 }
 function register(jobs) {
+  const evicted = []
   for (const job of jobs) {
     if (!valid(job)) continue
     if (!catalog.has(job.id) && catalog.size >= maxCatalogSize) {
       for (const key of catalog.keys()) {
         if (!pinnedIds.has(key) && !starterIds.has(key)) {
           catalog.delete(key)
+          evicted.push(key)
           break
         }
       }
@@ -98,6 +102,7 @@ function register(jobs) {
       delete entry.listUrl
     catalog.set(job.id, entry)
   }
+  return evicted
 }
 const starter = [
   ...load(join(root, 'data', 'boss-seed.json'), []),
@@ -158,10 +163,10 @@ function rank(jobs, profile) {
     return ranked
   })
 }
-function localJobs(city) {
+function localJobs(city, jobs = [...catalog.values()]) {
   const profile = active?.profile
   return rank(
-    [...catalog.values()],
+    jobs,
     profile && city && city !== '广深优先' ? { ...profile, preferredCities: [city] } : profile,
   )
 }
@@ -171,6 +176,7 @@ function state() {
     jobs: localJobs(),
     records,
     pins: pins.map((j) => j.id),
+    portalWindow: portalWindow.status(),
     pilot: pilot.status(),
   }
 }
@@ -179,28 +185,107 @@ function requireVersion(v) {
 }
 const inFlight = new Map()
 const fetchPortals = createPortalSearch()
-async function refresh({ city = '', version, query = '', retryPortal = '' }) {
+const portalWindow = new PortalWindow()
+let windowBusy = false
+const knownPortal = (key) => portals.some(([id]) => id === key)
+
+function saveListings(results) {
+  const now = Date.now()
+  const entries = new Map()
+  for (const result of results) {
+    for (const job of result.jobs) {
+      if (valid(job)) entries.set(job.id, { ...job, seenAt: now })
+    }
+  }
+  const newIds = [...entries.keys()].filter((id) => !catalog.has(id))
+  const removedIds = results.flatMap((r) => r.removedIds || [])
+  for (const id of removedIds) catalog.delete(id)
+  const evicted = register(entries.values())
+  if (entries.size || removedIds.length)
+    save(
+      'listings.json',
+      [...catalog.values()]
+        .filter((j) => j.seenAt > now - 24 * 3600000)
+        .sort((a, b) => b.seenAt - a.seenAt)
+        .slice(0, 1500),
+    )
+  return {
+    sources: results.flatMap((r) => r.sources || []),
+    updated: entries.size,
+    newIds,
+    removedIds: [...removedIds, ...evicted],
+    ids: [...entries.keys()],
+  }
+}
+
+async function controlPortal({ action, version, portal, keyword, city }) {
+  requireVersion(version)
+  assertInput(knownPortal(portal), '未知招聘渠道。')
+  assertInput(!windowBusy, '专用窗口正在处理上一个操作。')
+  windowBusy = true
+  try {
+    let info
+    if (action === 'open') {
+      assertInput(
+        !portalWindow.open || portalWindow.status()?.portal === portal,
+        '请先关闭另一平台的专用窗口。',
+      )
+      assertInput(typeof keyword === 'string' && !!keyword.trim(), '请输入职位词。')
+      assertInput(typeof city === 'string' && /^[\p{Script=Han}]{1,10}$/u.test(city), '城市名称无效。')
+      const [word] = searchTerms(active.profile, { query: keyword })
+      await portalWindow.connect({ portal, version, city, keyword: word })
+    } else if (action === 'close') {
+      assertInput(!portalWindow.open || portalWindow.status()?.portal === portal, '专用窗口已切换。')
+      await portalWindow.close()
+    } else {
+      assertInput(action === 'sync', '不支持的窗口操作。')
+      const current = portalWindow.status()
+      const { jobs } = await portalWindow.sync({ portal, version })
+      requireVersion(version)
+      info = saveListings([{ jobs }])
+      info.jobs = localJobs(current.city === '全国' ? '' : current.city, jobs)
+      info.partial = true
+    }
+    requireVersion(version)
+    return { ...info, portalWindow: portalWindow.status() }
+  } finally {
+    windowBusy = false
+  }
+}
+
+async function refresh({ city = '', version, query = '', retryPortal = '', page = 1, targets }) {
   requireVersion(version)
   assertInput(typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city), '城市名称无效。')
   assertInput(typeof query === 'string', '请输入简短的职位关键词。')
   const keywords = query.trim()
     ? searchTerms(active.profile, { query })
     : active.profile.keywords.filter((k) => k.length <= 24 && !/@|\d{5}/.test(k))
-  assertInput(['', '51job', 'zhaopin'].includes(retryPortal), '未知招聘渠道。')
-  const key = JSON.stringify([version, city, keywords, retryPortal])
+  assertInput(retryPortal === '' || (knownPortal(retryPortal) && page === 1), '未知招聘渠道。')
+  assertInput(pageChoices.includes(page) && (page === 1 || targets), '无效的搜索页码。')
+  if (targets !== undefined) {
+    const validTargets = portalAreas(city).map((area) => area.target)
+    assertInput(
+      Array.isArray(targets) &&
+        targets.length > 0 &&
+        targets.length <= validTargets.length &&
+        targets.every((t) => validTargets.includes(t)),
+      '请重新选择平台和搜索地区。',
+    )
+  }
+  const key = JSON.stringify([version, city, keywords, retryPortal, page, targets])
   if (!keywords.length) return { jobs: localJobs(city), sources: [], noKeywords: true }
   if (!inFlight.has(key)) {
-    const signal = AbortSignal.timeout(10500)
+    const signal = AbortSignal.timeout(page > 1 ? 15500 : 10500)
     const region = city === '广深优先'
-    const feeds = [
-      [fetchPortals, city],
-      ...(region ? ['广州', '深圳'] : [city]).map((c) => [fetchLiveJobs, c]),
-      [fetchMailJobs, region ? '' : city],
-    ]
+    const feeds = [[fetchPortals, city]]
+    if (!targets) {
+      for (const c of region ? ['广州', '深圳'] : [city]) feeds.push([fetchLiveJobs, c])
+      feeds.push([fetchMailJobs, region ? '' : city])
+    }
     const task = Promise.all(
       feeds.map(async ([fn, place]) => {
         try {
-          const out = await fn({ keywords, city: place, signal, retryPortal })
+          const out = await fn({ keywords, city: place, signal, retryPortal, page, targets })
           if (region && place && fn !== fetchPortals)
             out.sources = out.sources.map((s) => ({ ...s, name: s.name + '（' + place + '）' }))
           return out
@@ -221,24 +306,16 @@ async function refresh({ city = '', version, query = '', retryPortal = '' }) {
       .then((results) => {
         // A slow response for an older CV must not rewrite the new catalog.
         requireVersion(version)
-        const items = results.flatMap((r) => r.jobs).map((j) => ({ ...j, seenAt: Date.now() }))
-        for (const id of results.flatMap((r) => r.removedIds || [])) catalog.delete(id)
-        register(items)
-        save(
-          'listings.json',
-          [...catalog.values()]
-            .filter((j) => j.seenAt)
-            .sort((a, b) => b.seenAt - a.seenAt)
-            .slice(0, 400),
-        )
-        return { sources: results.flatMap((r) => r.sources), updated: items.length }
+        return saveListings(results)
       })
       .finally(() => inFlight.delete(key))
     inFlight.set(key, task)
   }
   const info = await inFlight.get(key)
   requireVersion(version)
-  return { ...info, jobs: localJobs(city) }
+  const { ids, ...rest } = info
+  const jobs = targets ? ids.map((id) => catalog.get(id)) : undefined
+  return { ...rest, partial: !!targets, jobs: localJobs(city, jobs) }
 }
 
 function saveRecord(rec) {
@@ -329,6 +406,8 @@ const verifyHits = []
 async function api(req, path, params) {
   assertInput(req.headers['x-zhihang'] === '1', '请从职航网页访问。')
   if (path === '/api/state' && req.method === 'GET') return state()
+  if (path === '/api/portal/window' && req.method === 'GET')
+    return { portalWindow: portalWindow.status() }
   if (path === '/api/boss/status' && req.method === 'GET') {
     const status = pilot.status()
     if (!params.has('since')) return status
@@ -368,6 +447,7 @@ async function api(req, path, params) {
       pilot.clearResults()
       save('resume.json', { filename: file.filename, base64: data.toString('base64') })
       active = file
+      void portalWindow.close().catch(() => {})
       return state()
     } finally {
       resumeBusy = false
@@ -389,6 +469,8 @@ async function api(req, path, params) {
       return pilot.command(input)
     case '/api/search':
       return refresh(input)
+    case '/api/portal/window':
+      return controlPortal(input)
     case '/api/resume/direction': {
       requireVersion(input.version)
       const { selectedRole } = input
@@ -400,6 +482,7 @@ async function api(req, path, params) {
       save('resume.json', { filename, base64: data.toString('base64'), selectedRole })
       pilot.clearResults()
       active = next
+      void portalWindow.close().catch(() => {})
       return state()
     }
     case '/api/boss': {
@@ -430,6 +513,7 @@ async function api(req, path, params) {
       pilot.clearResults()
       save('resume.json', null)
       active = null
+      void portalWindow.close().catch(() => {})
       return state()
     case '/api/verify': {
       const now = Date.now()
@@ -480,6 +564,8 @@ const launchGuard = createLaunchGuard({
   busy: () =>
     pilot.locked ||
     pilot.window.open ||
+    portalWindow.open ||
+    windowBusy ||
     inFlight.size > 0 ||
     records.some((r) => r.status === 'pending'),
 })

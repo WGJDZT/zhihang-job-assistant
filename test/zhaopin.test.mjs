@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fetchZhaopin, zhaopinDetailUrl, zhaopinSearchUrl } from '../server/zhaopin.mjs'
+import {
+  fetchZhaopin,
+  parseZhaopinPage,
+  zhaopinDetailUrl,
+  zhaopinSearchUrl,
+} from '../server/zhaopin.mjs'
 import { moreCities, priority } from '../shared/search-plan.mjs'
 
 const code = 'CC000000000J00000000000'
@@ -152,4 +157,69 @@ test('智联遇到验证、重定向、异常或过大响应即停止，不重�
     assert.equal(sources[0].paused, paused)
   }
   assert.equal(stub.mock.callCount(), responses.length)
+})
+
+test('智联登录门槛只终止后续页，已公开的本页结果和提示可从缓存复用', async (t) => {
+  const gate = '<div class="footer job-list-login-gate"><p>登录查看更多相关职位</p></div>'
+  const html = [
+    '<header>登录/注册</header>',
+    '<div hidden>' + gate + '</div>',
+    fragment(),
+    gate,
+    fragment(link.replace('J', '3J')),
+    '<aside>请登录后查看完整内容</aside>',
+  ].join('')
+  const stub = t.mock.method(globalThis, 'fetch', async () => new Response(html))
+  const params = { city: '广州市', keywords: ['嵌入式'], page: 1 }
+  const out = await fetchZhaopin(params)
+  assert.deepEqual(
+    out.jobs.map((job) => job.id),
+    ['zl-' + code],
+  )
+  assert.equal(out.sources[0].count, 1)
+  assert.equal(out.sources[0].hasMore, false)
+  assert.match(out.sources[0].moreReason, /登录/)
+  assert.equal(out.sources[0].error, undefined)
+  assert.equal(out.sources[0].paused, undefined)
+  assert.deepEqual(await fetchZhaopin(params), out)
+  assert.equal(stub.mock.callCount(), 1)
+  assert.equal(parseZhaopinPage(gate).sources[0].paused, true)
+  assert.equal(parseZhaopinPage(html + '请完成验证').sources[0].paused, true)
+  assert.equal(parseZhaopinPage(fragment() + '登录查看更多相关职位').sources[0].hasMore, false)
+})
+
+test('智联无公开后续页时不重复请求首页，也不生成猜测的分页链接', async (t) => {
+  const stub = t.mock.method(globalThis, 'fetch', async () => new Response(fragment()))
+  for (const page of [2, 3, 4, 5, 0, -1, 6, 1.5, NaN, '1', null]) {
+    assert.equal(zhaopinSearchUrl('工程师', '广州', page), '')
+    const out = await fetchZhaopin({ city: '广州', keywords: ['工程师'], page })
+    assert.deepEqual(out.jobs, [])
+    assert.equal(out.sources[0].hasMore, false)
+    assert.match(out.sources[0].error, [2, 3, 4, 5].includes(page) ? /登录/ : /页码/)
+  }
+  assert.equal(stub.mock.callCount(), 0)
+})
+
+test('智联手动同步解析仅消费当前页的公开职位，校验城市、链接、体积及验证提示', () => {
+  const cards = [
+    fragment(),
+    fragment(origin + link + '?ref=sample'),
+    fragment(link.replace('J', '4J'), '深圳'),
+    fragment('https://example.org' + link),
+  ].join('')
+  assert.equal(parseZhaopinPage(cards).jobs.length, 2)
+  assert.equal(parseZhaopinPage(cards, '全国').jobs.length, 2)
+  assert.deepEqual(
+    parseZhaopinPage(cards, '广州市').jobs.map((j) => j.url),
+    [origin + link],
+  )
+  assert.match(parseZhaopinPage(cards, '未知').sources[0].error, /城市/)
+  assert.match(parseZhaopinPage(null).sources[0].error, /未能识别/)
+  assert.match(parseZhaopinPage('大'.repeat(180000)).sources[0].error, /过大/)
+  assert.equal(parseZhaopinPage('暂无相关职位').sources[0].hasMore, false)
+  for (const notice of ['安全验证', '访问过于频繁', '请先登录']) {
+    const out = parseZhaopinPage(notice + cards)
+    assert.deepEqual(out.jobs, [])
+    assert.equal(out.sources[0].paused, true)
+  }
 })

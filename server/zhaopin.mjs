@@ -37,6 +37,8 @@ const cache = new Map()
 const unknown = '未注明'
 const blocked = '智联招聘需要登录或验证，已暂停获取，请前往官网查看。'
 const changed = '未能识别智联招聘的公开职位列表，请前往官网查看。'
+const loginForMore = '登录智联招聘后可查看更多职位。'
+const tooLarge = '智联招聘响应过大，已停止读取。'
 
 function cityName(city) {
   if (typeof city !== 'string') return null
@@ -46,9 +48,10 @@ function cityName(city) {
   return Object.hasOwn(cityCodes, name) ? name : null
 }
 
-export function zhaopinSearchUrl(word, city = '') {
+export function zhaopinSearchUrl(word, city = '', page = 1) {
   const target = cityName(city)
-  if (target === null) return ''
+  // The public list ends with a sign-in prompt and no next-page link.
+  if (target === null || page !== 1) return ''
   const params = new URLSearchParams()
   if (target) params.set('jl', cityCodes[target])
   try {
@@ -135,43 +138,68 @@ function parseCard(card) {
   }
 }
 
-function result(jobs, error) {
+function result(jobs, error, moreReason) {
   const status = { name: source, count: jobs.length }
   if (error) status.error = error
   if (error === blocked) status.paused = true
+  if (moreReason || !jobs.length) status.hasMore = false
+  if (moreReason) status.moreReason = moreReason
   return { jobs, sources: [status] }
 }
 
-function parseList(text, city) {
+// A list may end with a login prompt even though its first cards are public.
+// Keep these cards and never read recommendations or blurred cards after it.
+function gateOffset(html) {
+  for (const token of html.matchAll(/<div\b[^<>]{0,2048}>/gi)) {
+    if (attribute(token[0], 'class').split(/\s+/).includes('job-list-login-gate'))
+      return token.index
+  }
+  return -1
+}
+
+export function parseZhaopinPage(text, city = '') {
+  const target = cityName(city)
+  if (target === null) return result([], '智联招聘暂不支持该城市。')
+  if (typeof text !== 'string') return result([], changed)
+  if (Buffer.byteLength(text, 'utf8') > 512 * 1024) return result([], tooLarge)
   const html = stripHiddenElements(text)
   const visible = plain(html)
-  if (/安全验证|访问过于频繁|请完成验证|请先登录|请登录后查看|登录后才能|滑块验证/.test(visible))
+  const gate = gateOffset(html)
+  const list = gate === -1 ? html : html.slice(0, gate)
+  const gated = gate !== -1 || /登录查看更多(?:相关)?职位/.test(visible)
+  if (
+    /安全验证|访问过于频繁|请完成验证|滑块验证/.test(visible) ||
+    /请先登录|请登录后查看|登录后才能/.test(gate === -1 ? visible : plain(list))
+  )
     return result([], blocked)
   const jobs = new Map()
   let valid = false
-  for (const card of cards(html)) {
+  for (const card of cards(list)) {
     if (card.length > 32768) continue
     const job = parseCard(card)
     if (!job) continue
     valid = true
-    if (!city || city === job.city) jobs.set(job.id, job)
+    if (!target || target === job.city) jobs.set(job.id, job)
     if (jobs.size >= 20) break
   }
-  if (valid || /没有找到相关职位|暂无相关职位/.test(visible)) return result([...jobs.values()])
-  return result([], /验证码|扫码登录|短信登录|登录后/.test(visible) ? blocked : changed)
+  if (valid || /没有找到相关职位|暂无相关职位/.test(visible))
+    return result([...jobs.values()], undefined, gated ? loginForMore : undefined)
+  return result([], gated || /验证码|扫码登录|短信登录|登录后/.test(visible) ? blocked : changed)
 }
 
-export async function fetchZhaopin({ keywords = [], city = '', signal } = {}) {
+export async function fetchZhaopin({ keywords = [], city = '', signal, page = 1 } = {}) {
+  if (!Number.isInteger(page) || page < 1 || page > 5) return result([], '智联招聘页码无效。')
+  if (page > 1) return result([], loginForMore, loginForMore)
   const word = Array.isArray(keywords) && keywords.find((k) => typeof k === 'string' && k.trim())
   if (!word) return { jobs: [], sources: [] }
-  const url = zhaopinSearchUrl(word, city)
+  const url = zhaopinSearchUrl(word, city, page)
   if (!url) return result([], '智联招聘暂不支持该城市或职位词。')
   const timeout = AbortSignal.timeout(5000)
   const guard = signal ? AbortSignal.any([signal, timeout]) : timeout
   try {
     guard.throwIfAborted()
     const cached = cache.get(url)
-    if (cached?.until > Date.now()) return result(cached.jobs)
+    if (cached?.until > Date.now()) return result(cached.jobs, undefined, cached.moreReason)
     const response = await fetch(url, { signal: guard, redirect: 'manual', credentials: 'omit' })
     if (!response.ok || response.redirected || (response.url && response.url !== url)) {
       await response.body?.cancel().catch(() => {})
@@ -184,15 +212,19 @@ export async function fetchZhaopin({ keywords = [], city = '', signal } = {}) {
     }
     const text = await readLimitedText(response)
     guard.throwIfAborted()
-    const out = parseList(text, cityName(city))
+    const out = parseZhaopinPage(text, city)
     if (out.jobs.length) {
       if (cache.size >= 60) cache.delete(cache.keys().next().value)
-      cache.set(url, { jobs: out.jobs, until: Date.now() + 180000 })
+      cache.set(url, {
+        jobs: out.jobs,
+        moreReason: out.sources[0].moreReason,
+        until: Date.now() + 180000,
+      })
     }
     return out
   } catch (error) {
     if (guard.aborted) return result([], '智联招聘请求已取消或超时。')
-    if (error.message === '响应过大') return result([], '智联招聘响应过大，已停止读取。')
+    if (error.message === '响应过大') return result([], tooLarge)
     return result([], '暂时无法获取智联招聘岗位，请稍后重试。')
   }
 }
