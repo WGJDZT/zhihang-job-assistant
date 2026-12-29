@@ -77,7 +77,20 @@ export function useBrowserSync(version, setState, notice) {
     const flow = new BrowserSearch({
       send: useBuiltIn ? native : extensionRequest,
       wait: useBuiltIn ? (ms) => native('wait', { run: flow.run, ms }) : undefined,
-      progress: setCurrent,
+      progress: (status) => {
+        if (
+          useBuiltIn &&
+          status.phase === 'paused' &&
+          ['login', 'verify'].includes(status.reason)
+        ) {
+          const step = status.reason === 'login' ? '登录' : '验证'
+          setCurrent({
+            ...status,
+            note:
+              '请在 BOSS 窗口完成' + step + '，再点「继续任务」。找不到窗口时点「查看职位页」。',
+          })
+        } else setCurrent(status)
+      },
       save: async (data) => publish(await send({ action: 'page', ...data }), flow),
     })
     flow.version = version
@@ -88,7 +101,7 @@ export function useBrowserSync(version, setState, notice) {
       phase: 'working',
       running: true,
       reason: '',
-      note: useBuiltIn ? '正在打开职航内置窗口…' : '正在连接日常浏览器…',
+      note: useBuiltIn ? '正在后台启动 BOSS 职位窗口…' : '正在连接日常浏览器…',
     })
     let start
     try {
@@ -234,7 +247,7 @@ export function BrowserSetup({ browser }) {
       <div className="modal-body browser-setup">
         <p>
           Windows
-          版可直接点「一键搜岗」，无需安装扩展。内置窗口使用独立的登录状态，官网要求时再扫码。
+          版可直接点「一键搜岗」，无需安装扩展。内置窗口默认最小化，使用独立的登录状态。需要登录或验证时会自动弹出。
         </p>
         {!!launch?.options?.length && (
           <label className="browser-launch">

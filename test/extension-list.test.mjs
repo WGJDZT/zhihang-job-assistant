@@ -26,6 +26,7 @@ const card = (n, url = true) =>
   '<ul class="tag-list"><li>本科</li><li>3-5年</li><li>STM32</li><li hidden>隐藏</li></ul></div></li>'
 const inspect = () => page.evaluate(() => globalThis.zhBossList.inspect())
 const advance = () => page.evaluate(() => globalThis.zhBossList.advance().state)
+const checkGate = () => page.evaluate(() => globalThis.zhBossList.checkGate())
 async function render(html, url = list) {
   body = html
   await page.goto(url)
@@ -67,8 +68,58 @@ test('职航内置窗口区分扫码后的默认页、其他城市和验证页�
     await render(jobs, url)
     assert.deepEqual(await check(), { state: 'changed' })
   }
+  const signature = JSON.stringify(['https://www.zhipin.com/job_detail/trial_4.html'])
+  for (const [url, overlay, state] of [
+    [landing + '?city=101281600', '<div class="login-modal">扫码登录</div>', 'login'],
+    [list.replace('101280100', '101281600'), '<div role="dialog">滑块验证</div>', 'verify'],
+  ]) {
+    await render(jobs + overlay + next, url)
+    assert.deepEqual(await check(), { state })
+    assert.deepEqual(await page.evaluate(listOperation(list, signature)), { state })
+    assert.equal(await page.title(), '')
+  }
   await render(signed + '<ul>' + card(5) + '</ul>')
   assert.equal((await check()).state, 'ready')
+})
+
+test('扫码浮层与滑块验证优先于列表，验证码登录仍按登录处理', async () => {
+  for (const [overlay, state] of [
+    ['<header><div role="dialog">请用 BOSS 直聘 App 扫一扫</div></header>', 'login'],
+    ['<header><div class="login-modal">扫描二维码登录</div></header>', 'login'],
+    ['<div style="position:fixed;inset:0">请用手机扫码</div>', 'login'],
+    ['<div role="dialog">请先完成验证码登录</div>', 'login'],
+    ['<div role="dialog">账号登录 / 短信登录</div>', 'login'],
+    ['<div role="dialog"><iframe title="验证码登录" srcdoc=""></iframe></div>', 'login'],
+    ['<header><div class="login-modal">请进行滑块验证</div></header>', 'verify'],
+    ['<div class="login-dialog">请按住滑块完成拼图</div>', 'verify'],
+  ]) {
+    await render(guest + card(1) + overlay + next)
+    assert.equal(await checkGate(), state, overlay)
+    assert.deepEqual(await inspect(), { state })
+    assert.equal(await advance(), state)
+    assert.equal(await page.title(), '')
+  }
+})
+
+test('检查登录门槛时忽略顶部链接、侧栏扫码和隐藏弹层，不读取岗位内容或推进', async () => {
+  const layout =
+    '<div id="app" style="position:fixed;inset:0">' +
+    '<header><a class="login-box" href="/web/user/">登录 / 注册</a></header>' +
+    '<aside><div class="login-qrcode">请使用手机扫描二维码登录</div></aside>' +
+    '<div hidden class="login-modal">扫码登录</div>'
+  await render(layout + '</div>')
+  assert.equal(await checkGate(), '')
+  await render(layout + '<ul>' + card(1) + '</ul>' + next + '</div>')
+  assert.equal((await inspect()).state, 'ready')
+  await page.locator('.job-name').evaluate((el) => {
+    Object.defineProperty(el, 'innerText', {
+      get() {
+        throw Error('门槛检查不应读取岗位内容')
+      },
+    })
+  })
+  assert.equal(await checkGate(), '')
+  assert.equal(await page.title(), '')
 })
 
 test('扩展只导出可见职位字段，游客提示不阻断读取或翻页', async () => {
@@ -235,7 +286,13 @@ test('扩展翻页在一次读取中复核最新签名，缺失或过期时不�
       }
       try {
         receive(
-          { channel: 'zhihang-list', action: 'advance', city: '101280100', query: 'test', signature },
+          {
+            channel: 'zhihang-list',
+            action: 'advance',
+            city: '101280100',
+            query: 'test',
+            signature,
+          },
           { id: runtime.id },
           (result) => (reply = result),
         )
@@ -251,7 +308,10 @@ test('扩展翻页在一次读取中复核最新签名，缺失或过期时不�
   const key = await snapshot()
   assert.equal((await step()).state, 'changed')
   assert.equal((await step('')).state, 'changed')
-  await page.locator('.job-name').last().evaluate((el) => (el.textContent = '新岗位'))
+  await page
+    .locator('.job-name')
+    .last()
+    .evaluate((el) => (el.textContent = '新岗位'))
   assert.deepEqual(await step(key), { state: 'changed', checks: 1, top: 0 })
   const current = await snapshot()
   assert.notEqual(key, current)

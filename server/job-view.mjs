@@ -39,12 +39,17 @@ export function listOperation(target, signature) {
       return {state:current.state==='empty' ? 'changed' : current.state}
     }
     if(url.origin !== 'https://www.zhipin.com'||url.username||url.password||
-       (!area && !/^\/web\/geek\/jobs?\/?$/.test(url.pathname)) ||
-       (area && area!==city) || (!area && !params.has('city')) ||
-       (params.has('city') && params.get('city')!==city) ||
-       params.getAll('city').length>1 || params.getAll('query').length!==1 || params.get('query')!==query)
+       (!area && !/^\/web\/geek\/jobs?\/?$/.test(url.pathname)))
       return {state:'changed'}
     const list = globalThis.zhBossList
+    if((area && area!==city) || (!area && !params.has('city')) ||
+       (params.has('city') && params.get('city')!==city) ||
+       params.getAll('city').length>1 || params.getAll('query').length!==1 || params.get('query')!==query) {
+      // A login redirect can strip the search terms while a prompt is visible.
+      // Check the gate only. Do not read or advance another city's jobs.
+      const state = list.checkGate()
+      return {state:['login','verify','limit'].includes(state) ? state : 'changed'}
+    }
     return key===null ? list.inspect() : list.advance(key)
   })({},${JSON.stringify(city)},${JSON.stringify(query)},${JSON.stringify(signature ?? null)})`
   )

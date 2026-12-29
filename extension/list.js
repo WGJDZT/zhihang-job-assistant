@@ -12,13 +12,13 @@
   const candidates = cards + ', .job-card-box, .job-card-body, ' + detail
   const modal =
     'dialog, [role="dialog"], [aria-modal="true"], .dialog-wrap, .dialog-content, .boss-dialog'
-  const prompt = '.login-dialog, .dialog-login, .login-mask'
+  const prompt = '.login-dialog, .dialog-login, .login-mask, .login-modal'
   const verify =
-    /安全验证|安全校验|人机验证|访问验证|请(?:先)?完成.{0,8}验证|点击进行验证|滑动验证|拖动.{0,8}滑块|按顺序点击|请.{0,12}扫码验证|请在.{0,16}完成验证|^验证码$/
+    /安全验证|安全校验|人机验证|访问验证|请(?:先)?完成.{0,8}验证(?!码\s*登录)|点击进行验证|滑[动块]验证|(?:拖动|按住).{0,8}滑块|按顺序点击|请.{0,12}扫码验证|请在.{0,16}完成验证(?!码\s*登录)|^验证码$/
   const limit =
     /(?:访问|操作|请求).{0,8}(?:频繁|受限|被限制|被拒绝|过快|上限)|(?:账号|账户|帐号).{0,6}(?:异常|冻结|封禁|受限)|403 Forbidden|429 Too Many Requests|Access Denied/i
   const signin =
-    /请先登录|请重新登录|登录(?:状态)?已失效|扫码登录|登录后|密码登录|手机登录|登录\s*[\/或]\s*注册|登录\s*BOSS|验证码登录/
+    /请先登录|请重新登录|登录(?:状态)?已失效|(?:扫码|二维码|密码|手机|短信|账号|帐号|验证码)\s*登录|(?:请使用|请用|打开).{0,18}(?:扫码|扫一扫|扫描二维码)|登录后|登录\s*[\/或]\s*注册|登录\s*BOSS/
   const privacy =
     /@|(?:https?:)?\/\/|www\.|1[3-9](?:[\s-]*\d){9}|微信(?:号|[:：])|手机号|联系电话|联系邮箱|身份证|简历附件|<[^<>]+>/i
   const person = /先生|女士|小姐|招聘者|立即沟通|继续沟通|·\s*(?:HR|经理|总监|主管)/i
@@ -78,6 +78,22 @@
     }
   }
 
+  function coversCenter(el) {
+    for (let layer = el; layer && layer !== document.body; layer = layer.parentElement) {
+      if (layer !== el && layer.matches(header + ', aside, main, #app, #root')) break
+      if (!['fixed', 'absolute'].includes(getComputedStyle(layer).position)) continue
+      const box = layer.getBoundingClientRect()
+      if (
+        box.left < innerWidth / 2 &&
+        box.right > innerWidth / 2 &&
+        box.top < innerHeight / 2 &&
+        box.bottom > innerHeight / 2
+      )
+        return true
+    }
+    return false
+  }
+
   function gate({ shown, visible, cardNodes }) {
     if (
       window !== window.top ||
@@ -90,47 +106,45 @@
     if (!document.body) return 'loading'
     if (
       shown(
-        '.geetest_panel,.geetest_holder,.captcha-verify,.security-check,.verify-wrap,#captcha,iframe[src*="captcha"],iframe[src*="verify"],iframe[title*="验证"]',
+        '.geetest_panel,.geetest_holder,.captcha-verify,.security-check,.verify-wrap,#captcha,iframe[src*="captcha"],iframe[src*="verify"],iframe[title*="验证"]:not([title*="验证码登录"])',
       ).length
     )
       return 'verify'
-    // Notice checks exclude job text, the account menu and private conversations.
-    const dialogs = shown(modal).filter(
-      (el) => !el.closest(header + ', .chat-wrap, .chat-content, .chat-conversation'),
+    // A modal can be mounted inside the header. A login link or sidebar
+    // invitation alone must not interrupt a public search.
+    const side = header + ', aside'
+    const dialogs = shown(modal + ', ' + prompt).filter(
+      (el) =>
+        !el.closest('.chat-wrap, .chat-content, .chat-conversation') &&
+        (!el.closest(side) ||
+          el.matches('dialog, [role="dialog"], [aria-modal="true"], ' + prompt) ||
+          coversCenter(el)),
     )
     const signInBoxes = shown(
-      '.login-box, .login-container, .login-form, .sign-wrap, iframe[src*="login.zhipin.com"], iframe[src*="/login"]',
-    ).filter((el) => !el.closest(header))
+      '.login-box, .login-container, .login-form, .login-popup, .login-qrcode, .sign-wrap, iframe[src*="login.zhipin.com"], iframe[src*="/login"], iframe[src*="/web/user/"], iframe[title*="登录"]',
+    )
+    const blockingLogin = signInBoxes.filter((el) => el.closest(modal) || coversCenter(el))
     const notices = shown(
       '[role="alert"], .toast, .error-content, .error-page, .notice, .notification, .system-tip, body > *, main > *',
     ).filter(
       (el) =>
         !el.closest(ignore + ', ' + header) &&
-        !el.querySelector(cards + ', .chat-wrap, .chat-content, .chat-conversation, ' + header) &&
-        !el.matches(cards),
+        !el.querySelector(
+          candidates + ', .chat-wrap, .chat-content, .chat-conversation, ' + header,
+        ) &&
+        !el.matches(candidates),
     )
-    const messages = [...dialogs, ...notices].map((el) => el.innerText?.trim().slice(0, 500) || '')
+    const messages = [...dialogs, ...blockingLogin, ...notices].map(
+      (el) => el.innerText?.trim().slice(0, 500) || '',
+    )
     for (const n of document.body.childNodes)
       if (n.nodeType === Node.TEXT_NODE) messages.push(n.data.trim())
     if (messages.some((s) => verify.test(s))) return 'verify'
     if (messages.some((s) => limit.test(s))) return 'limit'
     if (
-      shown(prompt).some((el) => !el.closest(header)) ||
-      signInBoxes.some((el) => {
-        for (let layer = el; layer && layer !== document.body; layer = layer.parentElement) {
-          if (getComputedStyle(layer).position !== 'fixed') continue
-          const box = layer.getBoundingClientRect()
-          if (
-            box.left < innerWidth / 2 &&
-            box.right > innerWidth / 2 &&
-            box.top < innerHeight / 2 &&
-            box.bottom > innerHeight / 2
-          )
-            return true
-        }
-        return false
-      }) ||
-      dialogs.some((el) => signin.test(el.innerText))
+      blockingLogin.length ||
+      dialogs.some((el) => el.matches(prompt) || signin.test(el.innerText)) ||
+      notices.some((el) => signin.test(el.innerText) && coversCenter(el))
     )
       return 'login'
     if (dialogs.length || shown(header + ' a[href*="/web/boss/chat"]').length) return 'unknown'
@@ -154,7 +168,7 @@
       return 'empty'
     // A passive invitation to log in does not block a public results list.
     if (
-      (messages.some((s) => signin.test(s)) || signInBoxes.length) &&
+      (messages.some((s) => signin.test(s)) || signInBoxes.some((el) => !el.closest(side))) &&
       !cardNodes().some(visible)
     )
       return 'login'
@@ -402,5 +416,5 @@
     return { state: 'advanced' }
   }
 
-  globalThis.zhBossList = Object.freeze({ inspect, advance })
+  globalThis.zhBossList = Object.freeze({ inspect, advance, checkGate: () => gate(snapshot()) })
 })()

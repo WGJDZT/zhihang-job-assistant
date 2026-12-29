@@ -9,7 +9,7 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 
-// One visible search window, controlled only over the launcher's private pipes.
+// One taskbar search window, controlled only over the launcher's private pipes.
 // No debugging port, browser profile discovery, account data or network logging.
 internal sealed class JobView : Form
 {
@@ -23,6 +23,8 @@ internal sealed class JobView : Form
     private readonly StreamWriter output;
     private CoreWebView2 browser;
     private bool started, navigating, failed;
+    private string prompt;
+    private bool minimizeAfterPrompt;
     private int httpStatus, revision;
     private ulong navigationId;
     private DateTime settled;
@@ -49,6 +51,8 @@ internal sealed class JobView : Form
         Controls.Add(view);
         Controls.Add(banner);
         UpdateViewport(this, EventArgs.Empty);
+        // Use the normal viewport captured above, even on the very first load.
+        WindowState = FormWindowState.Minimized;
         view.Resize += UpdateViewport;
         Resize += UpdateViewport;
         LocationChanged += (sender, e) =>
@@ -85,8 +89,55 @@ internal sealed class JobView : Form
             case "limit": banner.Text = "官网提示访问受限，请回到职航停止本次搜索。"; break;
             case "changed":
             case "unknown": banner.Text = "页面未加载成功或已切换，请核对当前页面并回到职航查看任务。"; break;
-            default: banner.Text = "可最小化此窗口，职航会在后台继续搜岗。遇到登录或验证时会暂停。"; break;
+            default:
+                banner.Text = prompt == null
+                    ? "职航正在搜岗。可随时最小化，遇到登录或验证会自动显示此窗口。"
+                    : "完成登录或验证后，请回到职航点「继续任务」。";
+                break;
         }
+    }
+
+    private void ShowForUser()
+    {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        BringToFront();
+        Activate();
+        controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+    }
+
+    // React only to a confirmed result sent to the search loop, never to a
+    // transient navigation event, a guest header or a passive sign-in invite.
+    private string PageResult(string state, Dictionary<string, object> reply = null)
+    {
+        if (state == "login" || state == "verify")
+        {
+            if (prompt != state)
+            {
+                prompt = state;
+                if (WindowState == FormWindowState.Minimized) minimizeAfterPrompt = true;
+                // A foreground restriction must not swallow a login/verify result.
+                try { ShowForUser(); } catch (Exception) { }
+            }
+        }
+        else if (state == "ready" || state == "empty" || state == "advanced" || state == "end")
+        {
+            // While paused the dashboard sends no list commands. Only shrink
+            // a window we restored, after Continue actually cleared the gate.
+            prompt = null;
+            if (minimizeAfterPrompt)
+            {
+                minimizeAfterPrompt = false;
+                WindowState = FormWindowState.Minimized;
+            }
+        }
+        Display(state);
+        if (reply == null) reply = new Dictionary<string, object> { { "state", state } };
+        if (WindowState == FormWindowState.Minimized)
+        {
+            reply["minimized"] = true;
+            if (state == "ready") reply["rendering"] = controller.IsVisible && !controller.Bounds.IsEmpty;
+        }
+        return json.Serialize(reply);
     }
 
     private static string State(string value)
@@ -194,9 +245,7 @@ internal sealed class JobView : Form
         if (action == "close") return null;
         if (action == "focus")
         {
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            Activate();
-            controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
+            ShowForUser();
             return State("focused");
         }
         if (action == "open")
@@ -204,7 +253,7 @@ internal sealed class JobView : Form
             string url;
             if (!request.TryGetValue("url", out url) || !SearchUrl(url)) return State("changed");
             string blocked = started ? Blocked() : null;
-            if (blocked != null) return State(blocked);
+            if (blocked != null) return PageResult(blocked);
             navigating = true;
             try
             {
@@ -222,25 +271,14 @@ internal sealed class JobView : Form
         if ((action != "read" && action != "advance") ||
             !request.TryGetValue("script", out script) || String.IsNullOrEmpty(script)) return State("unknown");
         string reason = Blocked();
-        if (reason != null)
-        {
-            Display(reason);
-            return State(reason);
-        }
+        if (reason != null) return PageResult(reason);
         int before = revision;
         string result = await browser.ExecuteScriptAsync(script);
         reason = Blocked();
-        if (reason != null || before != revision) return State(reason ?? "loading");
+        if (reason != null || before != revision) return PageResult(reason ?? "loading");
         var reply = json.DeserializeObject(result) as Dictionary<string, object>;
-        if (reply == null || !reply.ContainsKey("state")) return State("unknown");
-        if (WindowState == FormWindowState.Minimized)
-        {
-            reply["minimized"] = true;
-            if (reply["state"] as string == "ready")
-                reply["rendering"] = controller.IsVisible && !controller.Bounds.IsEmpty;
-        }
-        Display(reply["state"] as string);
-        return json.Serialize(reply);
+        if (reply == null || !reply.ContainsKey("state") || !(reply["state"] is string)) return State("unknown");
+        return PageResult((string)reply["state"], reply);
     }
 
     private async void Run(object sender, EventArgs args)
@@ -271,10 +309,8 @@ internal sealed class JobView : Form
                 {
                     response = await HandleRequest(json.Deserialize<Dictionary<string, string>>(line));
                 }
-                catch (Exception) { response = State(navigating ? "loading" : "unknown"); }
+                catch (Exception) { response = PageResult(navigating ? "loading" : "unknown"); }
                 if (response == null) break;
-                if (WindowState == FormWindowState.Minimized && response == State("loading"))
-                    response = "{\"state\":\"loading\",\"minimized\":true}";
                 await Task.Run(() => output.WriteLine(response));
             }
         }

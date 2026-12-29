@@ -13,6 +13,7 @@ import { BrowserSearch } from '../src/browser-search.js'
 // The first city has a normal last page. The second interrupts paging with a gate.
 const html = `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<header><a href="/web/user/">登录 / 注册</a></header>
 <h1>离线测试 · 模拟职位列表</h1><ul class="job-list"></ul>
 <div class="pagination"><button class="next">下一页</button></div>
 <script>
@@ -22,7 +23,7 @@ let page = 0
 function load() {
   page++
   if (page === 4) {
-    document.body.insertAdjacentHTML('beforeend','<div class="security-check">模拟安全验证</div>')
+    document.body.insertAdjacentHTML('beforeend','<div id="gate" class="security-check">模拟安全验证</div>')
     return
   }
   setTimeout(() => requestAnimationFrame(() => setTimeout(() => requestAnimationFrame(() => {
@@ -37,9 +38,13 @@ function load() {
 }
 next.onclick = load
 load()
+const steps = ['', '<div class="login-mask">扫码登录</div>', '', '<div role="alert">访问频繁</div>']
+function nextGate() {
+  document.querySelector('#gate').outerHTML = '<section id="gate">' + steps.shift() + '</section>'
+}
 </script>`
 
-// Build an isolated copy with a test-only minimize command. The production
+// Build an isolated copy with test-only window controls. The production
 // host never accepts test controls, arbitrary URLs or page content.
 async function fixture(root) {
   const source = readFileSync(new URL('../server/JobView.cs', import.meta.url), 'utf8')
@@ -55,14 +60,17 @@ async function fixture(root) {
         var stream = new MemoryStream(ok ? Convert.FromBase64String("${Buffer.from(html).toString('base64')}") : new byte[0]);
         e.Response = browser.Environment.CreateWebResourceResponse(stream, ok ? 200 : 403, ok ? "OK" : "Forbidden", "Content-Type: text/html; charset=utf-8");
     };`
-  const minimize =
-    'if (action == "test-minimize") { WindowState = FormWindowState.Minimized; return State("minimized"); }'
+  const controls = `
+    if (action == "test-window") return State(!Visible ? "hidden" :
+        WindowState == FormWindowState.Minimized ? "minimized" : "visible");
+    if (action == "test-minimize") { WindowState = FormWindowState.Minimized; return State("minimized"); }
+    if (action == "test-step") { await browser.ExecuteScriptAsync("nextGate()"); return State("done"); }`
   const testHost = source
     .replace('职航 · BOSS 直聘职位搜索', '职航 · 离线后台同步测试')
     .replace('var environment = await CoreWebView2Environment.CreateAsync(null, profile);', setup)
     .replace('Configure();', 'Configure();' + intercept)
-    .replace('if (action == "close") return null;', '$&' + minimize)
-  for (const part of [setup, intercept, minimize]) assert.ok(testHost.includes(part))
+    .replace('if (action == "close") return null;', '$&' + controls)
+  for (const part of [setup, intercept, controls]) assert.ok(testHost.includes(part))
   const sourceFile = join(root, 'OfflineJobView.cs')
   writeFileSync(sourceFile, testHost)
   const build = createJobViewBuilder({
@@ -82,16 +90,19 @@ async function measure(root, exe, minimized) {
   const host = await openView(root, async () => exe)
   const view = new JobView(root, plan, async () => host)
   try {
-    if (minimized)
-      assert.equal((await host.request({ action: 'test-minimize' })).state, 'minimized')
+    const windowState = async () => (await host.request({ action: 'test-window' })).state
+    assert.equal(await windowState(), 'minimized')
+    if (!minimized) assert.equal((await host.request({ action: 'focus' })).state, 'focused')
+    const searching = minimized ? 'minimized' : 'visible'
+    assert.equal(await windowState(), searching)
     let reason
     const saved = []
     const flow = new BrowserSearch({
       send: async (op, options) => {
         if (op === 'close') return
         const page = await view.command({ op, ...options })
-        if (page.state === 'ready' || page.state === 'verify')
-          assert.equal(!!page.minimized, minimized)
+        if (page.state === 'ready') assert.equal(!!page.minimized, minimized)
+        if (page.state === 'verify') assert.ok(!page.minimized)
         if (page.state === 'ready' && minimized) assert.equal(page.rendering, true)
         return page
       },
@@ -110,9 +121,22 @@ async function measure(root, exe, minimized) {
     assert.equal(reason, 'verify')
     assert.equal(saved.length, 6)
     assert.equal(new Set(saved.flatMap((row) => row[2])).size, 18)
+    assert.equal(await windowState(), 'visible')
     if (minimized) {
+      // Manually dismissing the same prompt must not bring it back on every read.
+      await host.request({ action: 'test-minimize' })
+      assert.equal((await view.command({ op: 'read' })).state, 'verify')
+      assert.equal(await windowState(), 'minimized')
       assert.equal((await view.command({ op: 'focus' })).state, 'focused')
       assert.deepEqual(await view.command({ op: 'read' }), { state: 'verify' })
+    }
+    for (const state of ['ready', 'login', 'ready', 'limit']) {
+      await host.request({ action: 'test-step' })
+      // Finishing verification alone must not dismiss the prompt until the
+      // user continues and the reader confirms a usable list.
+      if (state === 'ready') assert.equal(await windowState(), 'visible')
+      assert.equal((await view.command({ op: 'read' })).state, state)
+      assert.equal(await windowState(), state === 'login' ? 'visible' : searching)
     }
     return { saved, elapsed }
   } finally {
@@ -121,7 +145,7 @@ async function measure(root, exe, minimized) {
 }
 
 test(
-  '真实内置窗口最小化后，动画帧、翻页、换城和验证暂停与正常窗口一致',
+  '内置窗口默认最小化，翻页和换城正常，扫码或验证弹出一次，继续后恢复原窗口状态',
   {
     skip: process.platform !== 'win32' || process.env.ZH_TEST_WEBVIEW !== '1',
     timeout: 90000,
