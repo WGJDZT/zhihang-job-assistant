@@ -18,6 +18,7 @@ export function useBrowserSync(version, setState, notice) {
   })
   const [help, setHelp] = useState(false)
   const [current, setCurrent] = useState(null)
+  const [issue, setIssue] = useState('')
   const active = useRef(null)
   const enabled = connected && !manual
   async function detect() {
@@ -30,7 +31,12 @@ export function useBrowserSync(version, setState, notice) {
   useEffect(() => {
     detect()
     window.addEventListener('focus', detect)
-    const stop = () => active.current?.stop()
+    const stop = () => {
+      const task = active.current
+      if (!task) return
+      task.stop()
+      if (task.run) task.finish(true).catch(() => {})
+    }
     window.addEventListener('pagehide', stop)
     return () => {
       stop()
@@ -55,25 +61,38 @@ export function useBrowserSync(version, setState, notice) {
       return { ...s, jobs, pilot: response.pilot }
     })
   }
-  async function run(params) {
+  async function run(params, useBuiltIn = false) {
     if (active.current) return false
+    setIssue('')
     const { version } = params
     const send = (data) => api('boss/browser', { ...data, version })
+    const native = async (op, data) => {
+      if (op === 'close') return
+      const result = await send({ ...data, action: 'view', op })
+      if (result.state === 'network')
+        throw Error('BOSS 官网连接失败，网络恢复后可重新搜岗。其他平台的岗位仍可查看。')
+      if (result.state === 'closed') throw Error('职航职位窗口已关闭，已保存的岗位仍可筛选。')
+      return result
+    }
     const flow = new BrowserSearch({
+      send: useBuiltIn ? native : extensionRequest,
       progress: setCurrent,
       save: async (data) => publish(await send({ action: 'page', ...data }), flow),
     })
     flow.version = version
+    flow.contact = useBuiltIn ? native : extensionRequest
+    flow.finish = (stopped) => send({ action: 'finish', run: flow.run, stopped })
     active.current = flow
-    flow.update({ phase: 'working', running: true, reason: '', note: '正在连接日常浏览器…' })
+    flow.update({
+      phase: 'working',
+      running: true,
+      reason: '',
+      note: useBuiltIn ? '正在打开职航内置窗口…' : '正在连接日常浏览器…',
+    })
     let start
     try {
-      if (!(await detect())) {
-        setHelp(true)
-        return false
-      }
       if (flow.stopped) return false
-      start = await send({ ...params, action: 'start' })
+      start = await send({ ...params, action: 'start', builtIn: useBuiltIn })
       publish(start, flow)
     } catch (error) {
       notice(error.message)
@@ -87,14 +106,24 @@ export function useBrowserSync(version, setState, notice) {
     // Let the caller reset only the old selection, then stream the scored
     // jobs page by page. New arrivals are never added to existing selections.
     async function work() {
-      let complete = false
+      let complete = false,
+        fault = ''
+      const keep =
+        useBuiltIn &&
+        setInterval(() => {
+          if (flow.run) native('heartbeat', { run: flow.run }).catch(() => flow.stop())
+        }, 45000)
       try {
         complete = await flow.execute(start)
       } catch (error) {
-        notice(error.message || '同步中断，已保存的岗位仍可查看。')
+        fault = error.message || '同步中断，已保存的岗位仍可查看。'
+        notice(fault)
       } finally {
         try {
-          publish(await send({ action: 'finish', run: start.run, stopped: !complete }), flow)
+          clearInterval(keep)
+          const result = await flow.finish(!complete)
+          if (fault && !flow.stopped) setIssue(fault)
+          publish(result, flow)
         } catch (error) {
           notice(error.message)
         } finally {
@@ -111,12 +140,12 @@ export function useBrowserSync(version, setState, notice) {
     const task = active.current
     if (!task) return false
     if (action === 'focus') {
-      if (!task.run || (await extensionRequest('focus', { run: task.run })).state !== 'focused')
-        notice('暂时无法定位职位页，请查看当前浏览器的 BOSS 标签页。')
+      if (!task.run || (await task.contact('focus', { run: task.run })).state !== 'focused')
+        notice('暂时无法定位职位页，请检查 BOSS 窗口。')
     } else if (action === 'pause') task.pause()
     else if (action === 'resume') task.resume()
     else if (action === 'stop') task.stop()
-    else throw Error('请先完成或停止日常浏览器搜索。')
+    else throw Error('请先完成或停止当前搜索。')
     return true
   }
   function choose(dedicated) {
@@ -127,7 +156,7 @@ export function useBrowserSync(version, setState, notice) {
     setHelp(false)
   }
   const overlay = current && { ...current, operation: 'search', browserActive: true, locked: true }
-  return { enabled, connected, detect, run, command, overlay, choose, help, setHelp }
+  return { enabled, connected, manual, detect, run, command, overlay, choose, help, setHelp, issue }
 }
 
 export function BrowserChoice({ browser }) {
@@ -139,7 +168,7 @@ export function BrowserChoice({ browser }) {
       title="选择 BOSS 搜索窗口或查看扩展安装步骤"
     >
       <Monitor />
-      {browser.enabled ? '日常浏览器已连接' : '使用日常浏览器'}
+      {browser.enabled ? '日常浏览器已连接' : '搜索窗口'}
       <ChevronDown />
     </button>
   )
@@ -189,10 +218,11 @@ export function BrowserSetup({ browser }) {
     setChecking(false)
   }
   return (
-    <Modal title="日常浏览器搜岗" close={() => browser.setHelp(false)}>
+    <Modal title="搜索窗口" close={() => browser.setHelp(false)}>
       <div className="modal-body browser-setup">
         <p>
-          在你常用的 Chrome 或 Edge 中搜索，复用该浏览器的 BOSS 登录状态。未登录也能同步公开岗位。
+          Windows
+          版可直接点「一键搜岗」，无需安装扩展。内置窗口使用独立的登录状态，官网要求时再扫码。
         </p>
         {!!launch?.options?.length && (
           <label className="browser-launch">
@@ -216,7 +246,8 @@ export function BrowserSetup({ browser }) {
             <CheckCircle2 /> 扩展已经连接
           </div>
         ) : (
-          <>
+          <details className="optional-extension">
+            <summary>可选设置 · 复用日常浏览器登录</summary>
             <h3>1. 打开浏览器的扩展管理页</h3>
             <p>将对应的地址粘贴到地址栏，打开「开发者模式」。</p>
             {['chrome://extensions/', 'edge://extensions/'].map((url) => (
@@ -235,29 +266,30 @@ export function BrowserSetup({ browser }) {
             )}
             <h3>3. 在同一浏览器刷新职航</h3>
             <p>
-              保持助手页面打开，点击「搜索 BOSS
-              岗位」。扩展会新建一个标签页自动翻页，遇到验证时暂停。
+              保持助手页面打开，点击「一键搜岗」。扩展会新建一个标签页自动翻页，遇到验证时暂停。
             </p>
-          </>
+            <button className="secondary" disabled={checking} onClick={test}>
+              <RefreshCw /> 检查连接
+            </button>
+          </details>
         )}
         {!supported && <p className="error">请使用启动程序在本机 4318 端口打开职航。</p>}
         <p className="browser-privacy">
-          扩展只同步职位列表，不读取密码或 Cookie。发送消息和简历仍需在专用窗口登录并确认。
+          内置窗口和日常浏览器只同步职位列表。发送消息和简历仍需在专用窗口登录并确认。
         </p>
         {message && <p role="status">{message}</p>}
       </div>
       <div className="modal-footer">
         <button className="secondary" onClick={() => browser.choose(true)}>
-          使用专用窗口
+          使用原专用窗口
         </button>
         {browser.connected ? (
           <button className="primary" onClick={() => browser.choose(false)}>
             使用日常浏览器
           </button>
         ) : (
-          <button className="primary" disabled={checking} onClick={test}>
-            <RefreshCw />
-            检查连接
+          <button className="primary" onClick={() => browser.choose(false)}>
+            使用内置窗口
           </button>
         )}
       </div>

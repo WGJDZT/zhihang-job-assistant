@@ -106,13 +106,17 @@ function App() {
   const [amount, setAmount] = useState(15)
   const timer = useRef(),
     ready = useRef(false)
+  const [choosing, setChoosing] = useState(false)
+  const pendingSearch = useRef(false)
   const resume = state?.resume,
     p = resume?.profile
   const browser = useBrowserSync(resume?.version, setState, notice)
   const dedicated = usePilot(state, setState, setSelected, !!browser.overlay)
   const pilot = browser.overlay
     ? { ...dedicated, info: { ...dedicated.info, ...browser.overlay }, command: browser.command }
-    : dedicated
+    : choosing
+      ? { ...dedicated, updating: true }
+      : dedicated
   const scope = useScope(resume, city, query)
   const [onlyLive, setOnlyLive] = useState(true)
   const [prefs, setPrefs] = useState(getPrefs)
@@ -141,9 +145,36 @@ function App() {
     setOnlyLive(v)
     setAmount(15)
   }
+  async function launchSearch(current, params, quick = false) {
+    if (pendingSearch.current) return false
+    if (
+      current.pilot.viewActive ||
+      current.pilot.watchIds?.length ||
+      current.pilot.running ||
+      (current.pilot.locked && current.pilot.reason !== 'blank')
+    ) {
+      notice('当前任务仍在进行，已保留进度。')
+      return false
+    }
+    pendingSearch.current = true
+    setChoosing(true)
+    try {
+      const input = { ...params, version: current.resume.version }
+      if (quick && current.pilot.builtIn) return await browser.run(input, true)
+      if (!browser.manual) {
+        if (await browser.detect()) return await browser.run(input)
+        if (current.pilot.builtIn) return await browser.run(input, true)
+      }
+      return await dedicated.command('search', input)
+    } finally {
+      pendingSearch.current = false
+      setChoosing(false)
+    }
+  }
   async function start(action) {
     try {
-      const useBrowser = browser.enabled && action === 'search'
+      const useBrowser =
+        (browser.enabled || (pilot.info?.builtIn && !browser.manual)) && action === 'search'
       const replaceBlank =
         useBrowser &&
         pilot.info?.reason === 'blank' &&
@@ -166,12 +197,17 @@ function App() {
               customKeywords: scope.customKeywords,
             }
       if (
-        useBrowser
-          ? await browser.run({ ...params, version: resume.version })
+        action === 'search'
+          ? await launchSearch(state, params)
           : await pilot.command(action, params)
       ) {
         if (tab !== 0) setTab(0)
-        setMode('boss')
+        setMode(
+          action === 'search' && !browser.manual && !browser.enabled && pilot.info?.builtIn
+            ? ''
+            : 'boss',
+        )
+        if (action === 'search' && (!busy || query.trim())) search(resume, city, query.trim())
         toggleLive(true)
         setQuery('')
         if (action === 'recover-search') setCity(prefer)
@@ -188,10 +224,24 @@ function App() {
   async function init() {
     setProblem('')
     try {
+      const id = /^#search=([a-f0-9]{32})$/.exec(location.hash)?.[1]
+      if (id) history.replaceState(null, '', location.pathname)
+      const quick = id && (await api('quick-search', { id })).start
       const s = await api('state')
       setState(s)
-      setMode(preferredChannel(s.jobs))
+      setMode(quick ? '' : preferredChannel(s.jobs))
       if (s.resume) search(s.resume, prefer)
+      if (quick) {
+        if (!s.resume) return upload()
+        const terms = scope.forResume(s.resume)
+        if (!terms.keywords.length && !terms.customKeywords.length)
+          return notice('请在搜索框输入想找的岗位。')
+        if (s.pilot) {
+          launchSearch(s, { city: prefer, ...scope.prefs, ...terms }, true).catch((e) =>
+            notice(e.message),
+          )
+        }
+      }
     } catch {
       setProblem('无法连接本地服务，请重新打开启动程序。')
     }
@@ -270,8 +320,8 @@ function App() {
           ...scope.prefs,
           ...scope.forResume(s.resume),
         }
-        const action = browser.enabled ? browser.run(params) : dedicated.command('search', params)
-        action.catch((e) => notice(e.message))
+        if (s.pilot.builtIn && !browser.manual && !browser.enabled) setMode('')
+        launchSearch(s, params).catch((e) => notice(e.message))
       }
     } else notice('已移除简历')
   }

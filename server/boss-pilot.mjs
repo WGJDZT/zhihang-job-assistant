@@ -22,6 +22,7 @@ export class BossPilot {
     getRecord,
     writeRecord,
     checkpoint,
+    createView,
   }) {
     Object.assign(this, { window, getResume, lookup, saveJobs, getRecord, writeRecord })
     this.phase = 'offline'
@@ -32,6 +33,7 @@ export class BossPilot {
     this.results = new Set()
     this.newIds = new Set()
     this.checkpoint = checkpoint
+    this.createView = createView
     this.saved = readProgress(checkpoint, getResume())?.stats || null
     this.checkpointError = false
     this.searched = false
@@ -87,6 +89,8 @@ export class BossPilot {
       searched: this.searched,
       imported: this.imported,
       browserSearch: this.browserSearch,
+      builtIn: !!this.createView,
+      viewActive: !!this.browserRun?.view,
       searchStats: this.searchStats && { ...this.searchStats },
       watchIds: [...this.watch.keys()],
       nextCheck: this.nextCheck,
@@ -127,6 +131,7 @@ export class BossPilot {
     this.nextCheck = 0
   }
   clearResults() {
+    this.browserRun?.view?.close()
     this.browserRun = null
     this.browserSearch = false
     this.saveProgress(null)
@@ -149,6 +154,7 @@ export class BossPilot {
   finishBrowser(stopped = true) {
     const current = this.browserRun
     if (!current) return
+    current.view?.close()
     this.browserRun = null
     if (!stopped && current.last) current.stats.completed = current.last.index + 1
     this.setPhase(
@@ -164,13 +170,22 @@ export class BossPilot {
     assertInput(resume && resume.version === input.version, '简历已更换，请刷新后重试。')
     if (input.action === 'start') {
       this.assertReplaceable()
+      assertInput(!this.browserRun?.view, '职航正在其他窗口搜岗，请先完成或停止该任务。')
       const current = new BrowserRun(resume, input)
+      if (input.builtIn === true) {
+        assertInput(this.createView, '本机不支持内置窗口。')
+        current.view = this.createView(current.plan)
+        current.lastSeen = Date.now()
+      }
       this.task = null
       this.clearResults()
       this.browserRun = current
       this.browserSearch = true
       this.searchStats = current.stats
-      this.setPhase(this.window.open ? 'idle' : 'offline', '将在日常浏览器中搜索当前职位词。')
+      this.setPhase(
+        this.window.open ? 'idle' : 'offline',
+        current.view ? '正在职航内置窗口搜岗。' : '将在日常浏览器中搜索当前职位词。',
+      )
       return {
         run: current.run,
         plan: current.plan,
@@ -187,9 +202,20 @@ export class BossPilot {
       this.finishBrowser(input.stopped === true)
       return { pilot: this.status() }
     }
+    current.lastSeen = Date.now()
+    if (input.action === 'view') {
+      assertInput(current.view, '本轮搜索没有内置窗口。')
+      if (input.op === 'heartbeat') return { state: 'active' }
+      return current.view.command(input)
+    }
     assertInput(input.action === 'page', '不支持的浏览器同步操作。')
     const pageIds = current.page(input, this)
-    this.note = '已从日常浏览器同步 ' + this.results.size + ' 个不同岗位。'
+    this.note =
+      '已从' +
+      (current.view ? '职航内置窗口' : '日常浏览器') +
+      '同步 ' +
+      this.results.size +
+      ' 个不同岗位。'
     return { pilot: this.status(), jobs: pageIds.map((id) => this.lookup(id)) }
   }
   importListings(jobs) {
@@ -198,6 +224,7 @@ export class BossPilot {
     this.saveJobs(jobs)
     // Only replace the displayed round after the library write succeeds.
     this.task = null
+    this.browserRun?.view?.close()
     this.browserRun = null
     this.browserSearch = false
     this.results = new Set(jobs.map((j) => j.id))
@@ -216,6 +243,8 @@ export class BossPilot {
     )
   }
   tick() {
+    if (this.browserRun?.view && Date.now() - this.browserRun.lastSeen > 180000)
+      this.finishBrowser()
     if (this.running) return
     if (!this.window.open) {
       if (this.loggedIn || this.watch.size || this.task) {

@@ -56,6 +56,9 @@ test('BOSS 网页先搜岗，扫码重试保留勾选，登录成功仍需确认
   const guest = { phase: 'idle', operation: '', reason: '', locked: false, searched: true }
   const actions = []
   const batches = []
+  const windowActions = []
+  const oneTime = '7'.repeat(32)
+  let launched = false
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url())
     if (url.origin !== origin) return route.abort()
@@ -70,6 +73,32 @@ test('BOSS 网页先搜岗，扫码重试保留勾选，登录成功仍需确认
     }
     const json = (value) => route.fulfill({ json: value })
     if (path === '/companies/sources.json') return json({})
+    if (path === '/api/quick-search') {
+      const start = !launched && route.request().postDataJSON().id === oneTime
+      if (start) launched = true
+      return json({ start })
+    }
+    if (path === '/api/boss/browser') {
+      const data = route.request().postDataJSON()
+      windowActions.push(data)
+      if (data.action === 'start')
+        return json({
+          pilot,
+          run: 'webview',
+          plan: [
+            {
+              url: 'https://www.zhipin.com/web/geek/jobs?city=101280100&query=test',
+              city: '广州',
+              keyword: '嵌入式',
+            },
+          ],
+          maxPages: 1,
+        })
+      if (data.op === 'open') return json({ state: 'opened' })
+      if (data.op === 'read') return json({ state: 'verify' })
+      if (data.action === 'finish') return json({ pilot })
+      return route.abort()
+    }
     if (path === '/api/state' || path === '/api/resume')
       return json({ jobs, resume, records: [], pins: [], pilot })
     if (path === '/api/search') return json({ jobs, sources: [] })
@@ -116,7 +145,7 @@ test('BOSS 网页先搜岗，扫码重试保留勾选，登录成功仍需确认
   await page.goto(origin)
   await checkWidth('.pilot')
   assert.deepEqual(actions, [])
-  await button('搜索 BOSS 岗位').click()
+  await button('一键搜岗').click()
   await button('扫码继续搜索').waitFor()
   assert.deepEqual(actions[0].keywords, profile.keywords)
   await button('停止').click()
@@ -200,5 +229,31 @@ test('BOSS 网页先搜岗，扫码重试保留勾选，登录成功仍需确认
   await searched
   assert.equal(actions.length, 5)
   assert.equal(actions.at(-1).action, 'search')
+  Object.assign(pilot, guest, {
+    phase: 'offline',
+    builtIn: true,
+    loggedIn: false,
+    connected: false,
+  })
+  await page.goto(origin + '/?test=quick#search=' + oneTime)
+  await button('继续任务').waitFor()
+  assert.equal(new URL(page.url()).hash, '')
+  assert.deepEqual(
+    windowActions.map((r) => r.op || r.action),
+    ['start', 'open', 'read'],
+  )
+  assert.equal(windowActions[0].builtIn, true)
+  assert.deepEqual(windowActions[0].keywords, profile.keywords)
+  assert.ok(await page.getByLabel('岗位学历').isVisible())
+  await button('停止').first().click()
+  await button('一键搜岗').waitFor()
+  assert.equal(windowActions.at(-1).action, 'finish')
+  assert.equal(windowActions.at(-1).stopped, true)
+  await page.reload()
+  await button('一键搜岗').waitFor()
+  await page.goto(origin + '/?test=used#search=' + oneTime)
+  await button('一键搜岗').waitFor()
+  assert.equal(windowActions.length, 4)
+  assert.equal(actions.length, 5)
   assert.deepEqual(errors, [])
 })

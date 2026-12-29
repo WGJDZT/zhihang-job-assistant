@@ -34,6 +34,7 @@ export async function api(path, data) {
   const request = await fetch('/api/' + path, {
     method: data ? 'POST' : 'GET',
     credentials: 'same-origin',
+    keepalive: path === 'boss/browser' && data?.action === 'finish',
     headers: {
       'x-zhihang': '1',
       ...(csrfToken ? { 'x-zhihang-token': csrfToken } : {}),
@@ -413,8 +414,7 @@ export function Import({ close, accept }) {
         {error && <p className="error">{error}</p>}
         <div className="notice">
           <ShieldCheck />
-          简历仅保存在本机。识别到职位词后会搜索各平台的公开岗位。BOSS
-          搜岗优先使用已连接的日常浏览器，未连接时使用专用窗口。 确认投递前不会把简历发给招聘方。
+          简历仅保存在本机。识别到职位词后自动搜索各平台的公开岗位，无需安装扩展。确认投递前不会把简历发给招聘方。
         </div>
       </div>
     </Modal>

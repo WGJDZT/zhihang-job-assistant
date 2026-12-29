@@ -8,11 +8,13 @@
 !/index.html
 !/launcher.mjs
 !/启动职航.cmd
+!/一键搜岗.cmd
 !/安装快捷键.cmd
 !/scripts/
 !/scripts/install-shortcut.wsf
 !/server/
 !/server/*.mjs
+!/server/JobView.cs
 !/shared/
 !/shared/*.mjs
 !/extension/

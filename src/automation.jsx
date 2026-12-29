@@ -273,7 +273,7 @@ export function PilotBar({
               </small>
             )}
           </div>
-          <p role="status">{fault || text}</p>
+          <p role="status">{fault || (!locked && p.browserSearch && browser.issue) || text}</p>
           {p.total > 0 && p.operation !== 'login' && (
             <div className="pilot-progress">
               <i style={{ width: Math.round((p.position * 100) / p.total) + '%' }} />
@@ -302,7 +302,7 @@ export function PilotBar({
               粘贴整页
             </button>
           )}
-          {!locked && !p.loggedIn && !browser.enabled && (
+          {!locked && !p.loggedIn && !browser.enabled && (!p.builtIn || browser.manual) && (
             <button className="text login-boss" onClick={action('login')} disabled={updating}>
               <ScanLine />
               扫码登录
@@ -322,7 +322,7 @@ export function PilotBar({
               onClick={() => start('search')}
             >
               {repeat ? <RefreshCw /> : <Search />}
-              {repeat ? '重新搜岗' : '搜索 BOSS 岗位'}
+              {repeat ? '重新搜岗' : '一键搜岗'}
             </button>
           )}
           {p.connected && !locked && (

@@ -29,6 +29,12 @@
   font-size: 14px;
   margin: 16px 0 6px;
 }
+.optional-extension summary {
+  cursor: pointer;
+  color: #285aa1;
+  font-size: 14px;
+  padding: 10px 0;
+}
 .browser-launch {
   display: flex;
   flex-wrap: wrap;

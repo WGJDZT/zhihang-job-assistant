@@ -162,6 +162,7 @@ export function identify(root, priv) {
       client +
         fingerprint(root, [
           'server',
+          'extension/list.js',
           'data/boss-seed.json',
           'data/mail-seed.json',
           'data/mailjobs.json',

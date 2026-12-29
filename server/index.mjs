@@ -23,6 +23,7 @@ import { pageChoices, portalAreas, portals } from '../shared/portals.mjs'
 import { fetchMailJobs, mailEntries } from './mailjobs.mjs'
 import { importBoss, importBossBatch } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
+import { JobView } from './job-view.mjs'
 import { createBossLibrary } from './boss-library.mjs'
 import { expandKeywords, searchTerms } from './expand-keywords.mjs'
 import {
@@ -43,6 +44,30 @@ ensurePrivateDir(priv)
 const sessionToken = randomBytes(32).toString('hex')
 const csrfToken = createHash('sha256').update('csrf:' + sessionToken).digest('hex')
 atomicWritePrivate(join(priv, '.session-token'), sessionToken)
+// A URL fragment alone must never start a search. Issue these short-lived,
+// one-use IDs only after /auth has verified the process's launch token.
+const quickSearches = new Map()
+function launchLocation(req, params) {
+  const site = req.headers['sec-fetch-site']
+  const dest = req.headers['sec-fetch-dest']
+  if (
+    params.get('search') !== '1' ||
+    params.getAll('search').length !== 1 ||
+    params.getAll('token').length !== 1 ||
+    (site && site !== 'none') ||
+    (dest && dest !== 'document') ||
+    req.headers['sec-purpose'] ||
+    req.headers.purpose
+  )
+    return '/'
+  const now = Date.now()
+  for (const [id, until] of quickSearches) {
+    if (until <= now || quickSearches.size >= 16) quickSearches.delete(id)
+  }
+  const id = randomBytes(16).toString('hex')
+  quickSearches.set(id, now + 90_000)
+  return '/#search=' + id
+}
 function hasSession(req) {
   const cookieHeader = req.headers.cookie || ''
   for (const part of cookieHeader.split(';')) {
@@ -388,6 +413,7 @@ async function apply(input) {
   return notifyTabs(record(job, 'sent'))
 }
 const pilot = new BossPilot({
+  createView: process.platform === 'win32' ? (plan) => new JobView(priv, plan) : null,
   getResume: () => active,
   lookup: (id) => catalog.get(id),
   getRecord: (id) => records.find((r) => r.id === id),
@@ -478,6 +504,11 @@ async function api(req, path, params) {
     throw new InputError('请求格式无效。')
   }
   switch (path) {
+    case '/api/quick-search': {
+      const id = input?.id
+      const until = quickSearches.get(id)
+      return { start: quickSearches.delete(id) && until > Date.now() }
+    }
     case '/api/boss/browser': {
       if (input?.action === 'location') {
         return {
@@ -494,7 +525,7 @@ async function api(req, path, params) {
       }
       requireVersion(input?.version)
       assertInput(!resumeBusy && !records.some((r) => r.status === 'pending'), '请等待简历解析和投递结束。')
-      const result = pilot.browserCommand(input)
+      const result = await pilot.browserCommand(input)
       if (result.jobs) result.jobs = localJobs('', result.jobs)
       return result
     }
@@ -617,6 +648,7 @@ const launchGuard = createLaunchGuard({
   priv,
   busy: () =>
     pilot.locked ||
+    !!pilot.browserRun?.view ||
     pilot.window.open ||
     portalWindow.open ||
     windowBusy ||
@@ -648,7 +680,7 @@ const server = createServer(async (req, res) => {
       return
     }
     res.writeHead(302, {
-      Location: '/',
+      Location: launchLocation(req, url.searchParams),
       'Set-Cookie':
         'zh_session=' + sessionToken + '; HttpOnly; SameSite=Strict; Path=/',
     })

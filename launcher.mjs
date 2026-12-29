@@ -170,7 +170,7 @@ async function launch(identity) {
   throw new Error('启动失败。请在项目目录运行 npm.cmd start 查看错误信息。')
 }
 
-async function openBrowser() {
+async function openBrowser(search) {
   const tokenFile = join(priv, '.session-token')
   let token = ''
   for (let i = 0; i < 10; i++) {
@@ -178,9 +178,14 @@ async function openBrowser() {
     if (token) break
     await sleep(100)
   }
-  const targetUrl = token
-    ? 'http://127.0.0.1:' + port + '/auth?token=' + encodeURIComponent(token)
-    : 'http://127.0.0.1:' + port + '/'
+  if (search && !token) throw new Error('未读取到职航会话，请重新启动后再搜岗。')
+  const target = new URL('http://127.0.0.1:' + port + '/')
+  if (token) {
+    target.pathname = '/auth'
+    target.searchParams.set('token', token)
+    if (search) target.searchParams.set('search', '1')
+  }
+  const targetUrl = target.href
   if (win) {
     const selected = browserBinary(browserPreference(priv))
     const rundll = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe')
@@ -204,10 +209,11 @@ async function openBrowser() {
 async function main() {
   const identity = identify(root, priv)
   const shouldOpen = process.argv.includes('--open')
+  const search = process.argv.includes('--search')
   // Double-clicks should never run concurrent npm ci operations.
   if (!win) {
     await launch(identity)
-    if (shouldOpen) await openBrowser()
+    if (shouldOpen) await openBrowser(search)
     return
   }
   const user = (() => {
@@ -224,7 +230,7 @@ async function main() {
       lock.listen('\\\\.\\pipe\\zhihang-' + digest(identity.installation + '\0' + user), resolve)
     })
     await launch(identity)
-    if (shouldOpen) await openBrowser()
+    if (shouldOpen) await openBrowser(search)
   } catch (e) {
     if (e.code === 'EADDRINUSE') throw new Error('正在启动职航，请稍后再试。')
     throw e

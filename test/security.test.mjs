@@ -324,6 +324,7 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
   // Auth handshake sets HttpOnly SameSite=Strict cookie.
   const authRes = await fetch(authUrl, { redirect: 'manual' })
   assert.equal(authRes.status, 302)
+  assert.equal(authRes.headers.get('location'), '/')
   const setCookie = authRes.headers.get('set-cookie') || ''
   assert.match(setCookie, /zh_session=[a-f0-9]+/)
   assert.match(setCookie, /HttpOnly/i)
@@ -362,6 +363,57 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
     'x-zhihang-token': csrf,
     'content-type': 'application/json',
   }
+
+  await t.test('一键搜岗仅接受带启动令牌的顶层导航，意图只能被授权页面消费一次', async () => {
+    const redirect = async (suffix, headers = {}) => {
+      const res = await fetch(authUrl + suffix, { headers, redirect: 'manual' })
+      assert.equal(res.status, 302)
+      return res.headers.get('location')
+    }
+    const issue = async () => {
+      const location = await redirect('&search=1', {
+        'sec-fetch-site': 'none',
+        'sec-fetch-dest': 'document',
+      })
+      assert.match(location, /^\/#search=[a-f0-9]{32}$/)
+      return location.slice('/#search='.length)
+    }
+    const consume = (id, headers = apiHeaders) =>
+      fetch(base + '/api/quick-search', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ id }),
+      })
+    const check = async (id) => {
+      const result = await consume(id)
+      assert.equal(result.status, 200)
+      return result.json()
+    }
+    const invalid = await fetch(base + '/auth?token=wrong&search=1', { redirect: 'manual' })
+    assert.equal(invalid.status, 403)
+    assert.equal(invalid.headers.get('location'), null)
+    for (const suffix of ['&search=0', '&search=yes', '&search=1&search=0', '&search=1&token=extra'])
+      assert.equal(await redirect(suffix), '/')
+    for (const headers of [
+      { 'sec-fetch-site': 'cross-site' },
+      { 'sec-fetch-site': 'same-site' },
+      { 'sec-fetch-dest': 'iframe' },
+      { 'sec-purpose': 'prefetch' },
+    ])
+      assert.equal(await redirect('&search=1', headers), '/')
+    const first = await issue()
+    const second = await issue()
+    assert.notEqual(first, second)
+    for (const id of ['', null, '1', csrf, [first], 'f'.repeat(32)])
+      assert.deepEqual(await check(id), { start: false })
+    assert.equal((await consume(first, { cookie, 'x-zhihang': '1' })).status, 401)
+    assert.equal((await consume(first, { ...apiHeaders, cookie: '' })).status, 401)
+    assert.equal((await consume(first, { ...apiHeaders, 'sec-fetch-site': 'cross-site' })).status, 403)
+    const race = await Promise.all([check(first), check(first)])
+    assert.deepEqual(race.map((value) => value.start).sort(), [false, true])
+    assert.deepEqual(await check(first), { start: false })
+    assert.deepEqual(await check(second), { start: true })
+  })
 
   // Valid API call succeeds; arbitrary default.json file ignored.
   const stateRes = await fetch(base + '/api/state', { headers: apiHeaders })

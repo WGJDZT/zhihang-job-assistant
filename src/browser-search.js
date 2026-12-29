@@ -29,9 +29,9 @@ const reasons = {
   verify: '官网需要验证。请在职位页自行完成，回到这里点「继续任务」。',
   login: '官网要求登录后才能继续。已保存的岗位可继续筛选，也可以停止搜索。',
   limit: '官网提示访问受限。请停止搜索，等官网恢复后再操作。',
-  unknown: '暂时无法识别职位列表，请检查原搜索标签页。',
-  changed: '搜索页的城市、关键词或页面发生变化。请返回原搜索页，或停止后重新搜索。',
-  closed: '职位标签页已关闭，请停止本轮后重新搜索。',
+  unknown: '官网暂未显示可识别的职位。请查看职位页，其他平台的结果仍可筛选。',
+  changed: '官网页面为空白或已切换。请查看职位页，其他平台的结果仍可筛选。',
+  closed: '职位页已关闭，请停止本轮后重新搜索。',
   unavailable: '未收到浏览器扩展的回复。请检查扩展，必要时停止本轮并刷新助手。',
   pause: '搜索已暂停，已同步的岗位仍可筛选。',
 }
@@ -192,7 +192,7 @@ export class BrowserSearch {
       if (e !== stopped) throw e
       return false
     } finally {
-      void this.send('close', { run })
+      void Promise.resolve(this.send('close', { run })).catch(() => {})
     }
   }
 }
