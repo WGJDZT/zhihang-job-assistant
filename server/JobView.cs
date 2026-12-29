@@ -210,6 +210,7 @@ internal sealed class JobView : Form
         if (reason != null || before != revision) return State(reason ?? "loading");
         var reply = json.DeserializeObject(result) as Dictionary<string, object>;
         if (reply == null || !reply.ContainsKey("state")) return State("unknown");
+        if (WindowState == FormWindowState.Minimized) reply["minimized"] = true;
         Display(reply["state"] as string);
         return json.Serialize(reply);
     }
@@ -237,6 +238,8 @@ internal sealed class JobView : Form
                 }
                 catch (Exception) { response = State(navigating ? "loading" : "unknown"); }
                 if (response == null) break;
+                if (WindowState == FormWindowState.Minimized && response == State("loading"))
+                    response = "{\"state\":\"loading\",\"minimized\":true}";
                 await Task.Run(() => output.WriteLine(response));
             }
         }

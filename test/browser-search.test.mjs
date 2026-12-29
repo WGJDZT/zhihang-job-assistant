@@ -131,6 +131,194 @@ test('翻页后内容不变时只点击一次，不重复导入', async () => {
   assert.equal(pages.length, 1)
 })
 
+test('页面加载与写入计入翻页和换组间隔，稳定两次才写入，末页不多等一轮', async () => {
+  let clock = 0,
+    page = 1,
+    reads = 0,
+    group = -1
+  const moves = [],
+    saved = []
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (ms) => {
+      clock += ms
+    },
+    progress: () => {},
+    send: async (action) => {
+      if (action === 'open') {
+        group++
+        moves.push([action, clock])
+        page = 1
+        reads = 0
+        return { state: 'opened' }
+      }
+      if (action === 'read') {
+        clock += 100
+        reads++
+        return ready(a, b, { ...a, company: '示例' + page })
+      }
+      if (action === 'advance') {
+        moves.push([action, clock])
+        page++
+        reads = 0
+        return { state: 'advanced' }
+      }
+      return { state: 'closed' }
+    },
+    save: async (data) => {
+      assert.equal(reads, 2)
+      saved.push([data.index, data.page])
+      clock += group === 1 ? 1800 : 160
+    },
+  })
+  await flow.execute({ run, plan, maxPages: 2 })
+  assert.deepEqual(moves, [
+    ['open', 0],
+    ['advance', 1200],
+    ['open', 2800],
+    ['advance', 5040],
+  ])
+  assert.deepEqual(saved, [
+    [0, 1],
+    [0, 2],
+    [1, 1],
+    [1, 2],
+  ])
+})
+
+test('前一页长时间不变时仍接收延迟到达的新列表，等待中出现的验证优先暂停', async () => {
+  let clock = 0,
+    turnedAt,
+    verified = false
+  const pages = []
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (n) => {
+      clock += n
+    },
+    progress: (s) => {
+      if (s.phase === 'paused') {
+        assert.equal(s.reason, 'verify')
+        assert.equal(pages.length, 1)
+        verified = true
+        flow.resume()
+      }
+    },
+    send: async (action) => {
+      if (action === 'open') return { state: 'opened' }
+      if (action === 'advance') {
+        turnedAt = clock
+        return { state: 'advanced' }
+      }
+      if (action !== 'read') return { state: 'closed' }
+      if (turnedAt === undefined) return ready(a)
+      if (clock - turnedAt > 3000 && !verified) return { state: 'verify' }
+      return clock - turnedAt < 6800 ? ready(a) : ready(b)
+    },
+    save: async (data) => pages.push(data.items),
+  })
+  assert.equal(await flow.execute({ ...one, maxPages: 2 }), true)
+  assert.equal(verified, true)
+  assert.deepEqual(pages, [[a], [b]])
+})
+
+test('人工暂停期间不计时，继续后重新读取，既不误判超时也不沿用旧列表', async () => {
+  let clock = 0,
+    reads = 0
+  const paused = Promise.withResolvers()
+  const saved = []
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (ms) => {
+      clock += ms
+    },
+    progress: (state) => {
+      if (state.phase === 'paused') {
+        assert.equal(state.reason, 'pause')
+        paused.resolve()
+      }
+    },
+    send: async (action) => {
+      if (action === 'open') return { state: 'opened' }
+      if (action !== 'read') return { state: 'closed' }
+      if (++reads === 2) flow.pause()
+      return reads < 3 ? ready(a) : reads === 3 ? { state: 'loading' } : ready(b)
+    },
+    save: async (data) => saved.push(data.items),
+  })
+  const work = flow.execute({ ...one, maxPages: 1 })
+  await paused.promise
+  clock += 60000
+  flow.resume()
+  assert.equal(await work, true)
+  assert.equal(reads, 5)
+  assert.deepEqual(saved, [[b]])
+})
+
+test('最小化后翻页迟迟未更新，先还原再读，不跳过当前搜索组', async () => {
+  let clock = 0,
+    turned = false,
+    minimized = true
+  const saved = []
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (ms) => {
+      clock += ms
+    },
+    progress: (state) => {
+      if (state.phase === 'paused') {
+        assert.equal(state.reason, 'minimized')
+        assert.ok(clock >= 16500)
+        minimized = false
+        flow.resume()
+      }
+    },
+    send: async (action) => {
+      if (action === 'open') return { state: 'opened' }
+      if (action === 'advance') {
+        assert.equal(turned, false)
+        turned = true
+        return { state: 'advanced' }
+      }
+      if (action !== 'read') return { state: 'closed' }
+      if (!turned) return ready(a)
+      return minimized ? { ...ready(a), minimized } : ready(b)
+    },
+    save: async (data) => saved.push(data.items),
+  })
+  assert.equal(await flow.execute({ ...one, maxPages: 2 }), true)
+  assert.deepEqual(saved, [[a], [b]])
+})
+
+test('窗口最小化且列表超时，给出可恢复状态，原窗口继续后不跳页', async () => {
+  let clock = 0,
+    minimized = true
+  const pages = []
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (n) => {
+      clock += n
+    },
+    progress: (s) => {
+      if (s.phase === 'paused') {
+        assert.equal(s.reason, 'minimized')
+        assert.ok(clock >= 16500 && clock < 17300)
+        minimized = false
+        flow.resume()
+      }
+    },
+    send: async (action) =>
+      action === 'open'
+        ? { state: 'opened' }
+        : minimized
+          ? { state: 'loading', minimized }
+          : ready(a),
+    save: async (data) => pages.push(data.page),
+  })
+  assert.equal(await flow.execute({ ...one, maxPages: 1 }), true)
+  assert.deepEqual(pages, [1])
+})
+
 for (const interrupt of ['advance', 'read']) {
   test('扫码后丢失城市和搜索词，恢复到原进度且不重复写入 · ' + interrupt, async () => {
     const paused = Promise.withResolvers()

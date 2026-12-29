@@ -92,7 +92,11 @@ function fixture() {
     },
     zhBossList: {
       inspect: () => state,
-      advance() {
+      // The list reader now combines the live gate, signature check and
+      // click. Its DOM implementation is covered by extension-list.test.
+      advance(expected) {
+        if (state.state !== 'ready') return { state: state.state }
+        if (expected !== signature) return { state: 'changed' }
         calls.push('advance')
         return { state: 'advanced' }
       },

@@ -76,6 +76,7 @@ export function useBrowserSync(version, setState, notice) {
     }
     const flow = new BrowserSearch({
       send: useBuiltIn ? native : extensionRequest,
+      wait: useBuiltIn ? (ms) => native('wait', { run: flow.run, ms }) : undefined,
       progress: setCurrent,
       save: async (data) => publish(await send({ action: 'page', ...data }), flow),
     })
@@ -143,8 +144,19 @@ export function useBrowserSync(version, setState, notice) {
       if (!task.run || (await task.contact('focus', { run: task.run })).state !== 'focused')
         notice('暂时无法定位职位页，请检查 BOSS 窗口。')
     } else if (action === 'pause') task.pause()
-    else if (action === 'resume') task.resume()
-    else if (action === 'stop') task.stop()
+    else if (action === 'resume') {
+      if (task.current.reason === 'minimized') {
+        try {
+          if ((await task.contact('focus', { run: task.run })).state !== 'focused')
+            return notice('请先还原职航的职位窗口，再继续搜索。')
+        } catch (error) {
+          notice(error.message)
+          return false
+        }
+        if (active.current !== task || task.stopped) return false
+      }
+      task.resume()
+    } else if (action === 'stop') task.stop()
     else throw Error('请先完成或停止当前搜索。')
     return true
   }

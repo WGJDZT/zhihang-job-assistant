@@ -30,6 +30,7 @@ const reasons = {
   login: '官网要求登录后才能继续。已保存的岗位可继续筛选，也可以停止搜索。',
   limit: '官网提示访问受限。请停止搜索，等官网恢复后再操作。',
   unknown: '官网暂未显示可识别的职位。请查看职位页，其他平台的结果仍可筛选。',
+  minimized: '窗口最小化后，官网一直没有加载出职位。恢复窗口后可接着搜，不会重开任务。',
   changed: '职位页与原搜索不一致。请返回原搜索页，或停止后重新搜岗。',
   lostSearch: 'BOSS 返回了默认职位列表。点「恢复原搜索」可回到原城市和关键词，已保存的岗位会保留。',
   closed: '职位页已关闭，请停止本轮后重新搜索。',
@@ -40,10 +41,22 @@ const signature = (items) => JSON.stringify(items.map((j) => j.url || [j.title, 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const stopped = Symbol('stopped')
 const lostSearch = Symbol('lostSearch')
+const pageInterval = 1200
+const groupInterval = 1600
+const unchangedTimeout = 7150
+const loadTimeout = 16500
 
 export class BrowserSearch {
-  constructor({ send = extensionRequest, wait = sleep, progress, save }) {
-    Object.assign(this, { send, wait, progress, save })
+  constructor({
+    send = extensionRequest,
+    wait = sleep,
+    progress,
+    save,
+    now = () => performance.now(),
+  }) {
+    Object.assign(this, { send, wait, progress, save, now })
+    this.lastNavigation = -Infinity
+    this.resumes = 0
     this.current = {}
     this.stopped = false
   }
@@ -65,6 +78,7 @@ export class BrowserSearch {
   }
   resume() {
     if (!this.hold) return
+    this.resumes++
     this.continued = true
     this.hold = null
     this.wake()
@@ -86,7 +100,22 @@ export class BrowserSearch {
   }
   async request(action, payload = {}) {
     await this.check()
+    // Preserve the minimum interval between actual navigations. Rendering,
+    // validation and saving count towards it, as does a failed end-of-list check.
+    if (action === 'open' || action === 'advance' || action === 'restore') {
+      const gap = action === 'advance' ? pageInterval : groupInterval
+      const remaining = Math.ceil(gap - (this.now() - this.lastNavigation))
+      if (remaining > 0) {
+        await this.wait(remaining)
+        await this.check()
+      }
+    }
     const result = await this.send(action, { run: this.run, ...payload })
+    if (
+      ['advanced', 'opened'].includes(result.state) ||
+      (action === 'advance' && ['unavailable', 'loading'].includes(result.state))
+    )
+      this.lastNavigation = this.now()
     await this.check()
     if (result.state === 'lostSearch' && (action === 'read' || action === 'advance'))
       throw lostSearch
@@ -108,11 +137,28 @@ export class BrowserSearch {
     }
   }
   async collect(previous) {
-    let last = '',
-      unchanged = 0,
-      polls = 0
+    let resumes = this.resumes,
+      last = '',
+      waited = 0,
+      start = this.now(),
+      unchangedSince = null,
+      slow = false
     while (true) {
+      if (this.hold) await this.check()
+      // The user may have paused during a read or its preceding wait. Never
+      // count that time against loading or trust a pre-pause list snapshot.
+      if (resumes !== this.resumes) {
+        resumes = this.resumes
+        last = ''
+        start = this.now()
+        unchangedSince = null
+        waited = 0
+        slow = false
+      }
       const result = await this.request('read')
+      if (resumes !== this.resumes) continue
+      const elapsed = Math.max(waited, this.now() - start)
+      let delay
       if (result.state === 'ready' || result.state === 'empty') {
         const items = result.state === 'empty' ? [] : result.items
         if (
@@ -125,22 +171,41 @@ export class BrowserSearch {
         }
         const key = signature(items)
         if (key === previous) {
-          if (++unchanged >= 14) return null
+          unchangedSince ??= elapsed
+          const sameFor = elapsed - unchangedSince
+          if (sameFor >= unchangedTimeout && !result.minimized) return null
+          delay = sameFor < 500 ? 180 : sameFor < 1500 ? 320 : 550
         } else if (key === last) return { items, key }
-        else unchanged = 0
+        else {
+          unchangedSince = null
+          // Wait longer for an empty or partially populated list.
+          delay = items.length < 3 ? 550 : 240
+        }
         last = key
       } else if (result.state !== 'loading') {
         await this.blocked(result.state)
-        last = ''
-        polls = unchanged = 0
         continue
-      } else last = ''
-      if (++polls >= 30) {
-        await this.blocked('unknown')
-        polls = unchanged = 0
+      } else {
         last = ''
+        unchangedSince = null
+        delay = elapsed < 500 ? 170 : elapsed < 1800 ? 300 : 550
       }
-      await this.wait(550)
+      if (elapsed >= loadTimeout) {
+        await this.blocked(result.minimized ? 'minimized' : 'unknown')
+        continue
+      }
+      if (!slow && elapsed >= 3500) {
+        slow = true
+        this.update({
+          note: result.minimized
+            ? '职位窗口已最小化，加载可能变慢。点击「查看职位页」还原窗口。'
+            : unchangedSince !== null
+              ? '正在等下一页出现新岗位，列表持续不变时会转到下一组。'
+              : '正在等待官网加载职位，已同步的岗位可先筛选。',
+        })
+      }
+      await this.wait(delay)
+      waited += delay
     }
   }
   async advance(key) {
@@ -188,7 +253,6 @@ export class BrowserSearch {
       let result
       try {
         if (page > 1) {
-          await this.wait(1200)
           if (!(await this.advance(previous))) return
         }
         result = await this.collect(previous)
@@ -239,7 +303,6 @@ export class BrowserSearch {
         })
         await this.open(url)
         await this.group({ run, index, maxPages, label: city + ' · ' + keyword })
-        if (index + 1 < plan.length) await this.wait(1600)
       }
       return !this.stopped
     } catch (e) {

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { listOperation } from '../server/job-view.mjs'
 
 const content = readFileSync(new URL('../extension/list.js', import.meta.url), 'utf8')
+const receiver = readFileSync(new URL('../extension/receiver.js', import.meta.url), 'utf8')
 let browser, page
 let body = ''
 const list = 'https://www.zhipin.com/web/geek/jobs?city=101280100&query=test'
@@ -207,4 +208,75 @@ test('扩展滚动无链接的职位列表，每次只返回最后 50 个去重�
   assert.equal(await advance(), 'advanced')
   assert.ok(await page.locator('.job-list-box').evaluate((el) => el.scrollTop > 0))
   assert.equal(await advance(), 'end')
+})
+
+test('扩展翻页在一次读取中复核最新签名，缺失或过期时不点击、不滚动', async () => {
+  await render(
+    guest +
+      '<div class="job-list" style="overflow:auto;height:150px"><ul>' +
+      Array.from({ length: 90 }, (_, i) => card(i, i % 2 === 0)).join('') +
+      '</ul></div>' +
+      next,
+  )
+  await page.evaluate((source) => {
+    // Exercise the message receiver with a local runtime and count style
+    // checks on one common ancestor. No wall-clock threshold is needed.
+    let receive
+    const runtime = { id: 'test', onMessage: { addListener: (fn) => (receive = fn) } }
+    new Function('chrome', source)({ runtime })
+    const list = document.querySelector('.job-list')
+    const style = window.getComputedStyle
+    window.step = (signature) => {
+      let checks = 0
+      let reply
+      window.getComputedStyle = (node, ...args) => {
+        if (node === list) checks++
+        return style(node, ...args)
+      }
+      try {
+        receive(
+          { channel: 'zhihang-list', action: 'advance', city: '101280100', query: 'test', signature },
+          { id: runtime.id },
+          (result) => (reply = result),
+        )
+      } finally {
+        window.getComputedStyle = style
+      }
+      return { state: reply.state, checks, top: list.scrollTop }
+    }
+  }, receiver)
+  const step = (key) => page.evaluate((key) => window.step(key), key)
+  const snapshot = async () =>
+    JSON.stringify((await inspect()).items.map((j) => j.url || [j.title, j.company, j.city]))
+  const key = await snapshot()
+  assert.equal((await step()).state, 'changed')
+  assert.equal((await step('')).state, 'changed')
+  await page.locator('.job-name').last().evaluate((el) => (el.textContent = '新岗位'))
+  assert.deepEqual(await step(key), { state: 'changed', checks: 1, top: 0 })
+  const current = await snapshot()
+  assert.notEqual(key, current)
+  assert.equal(await page.title(), '')
+  assert.deepEqual(await step(current), { state: 'advanced', checks: 1, top: 0 })
+  assert.equal(await page.title(), '1')
+  await page.locator('button').evaluate((el) => el.remove())
+  assert.equal((await step(key)).top, 0)
+  assert.ok((await step(current)).top > 0)
+})
+
+test('翻页签名相同仍须重新检查新弹窗、验证、限流和模糊遮罩', async () => {
+  await render(signed + '<div id="list">' + card(1) + '</div>' + next)
+  const key = JSON.stringify((await inspect()).items.map((j) => j.url))
+  for (const [html, state] of [
+    ['<div class="security-check">安全验证</div>', 'verify'],
+    ['<div role="alert">访问过于频繁</div>', 'limit'],
+    ['<div class="login-dialog">登录</div>', 'login'],
+    ['<div role="dialog">确认</div>', 'unknown'],
+  ]) {
+    await page.evaluate((html) => document.body.insertAdjacentHTML('beforeend', html), html)
+    assert.deepEqual(await page.evaluate((key) => window.zhBossList.advance(key), key), { state })
+    await page.evaluate(() => document.body.lastElementChild.remove())
+  }
+  await page.locator('#list').evaluate((el) => (el.style.filter = 'blur(2px)'))
+  assert.equal((await page.evaluate((key) => window.zhBossList.advance(key), key)).state, 'loading')
+  assert.equal(await page.title(), '')
 })

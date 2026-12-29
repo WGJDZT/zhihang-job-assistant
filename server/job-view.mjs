@@ -45,10 +45,7 @@ export function listOperation(target, signature) {
        params.getAll('city').length>1 || params.getAll('query').length!==1 || params.get('query')!==query)
       return {state:'changed'}
     const list = globalThis.zhBossList
-    const page = list.inspect()
-    if(key===null || page.state!=='ready')return page
-    const actual=JSON.stringify(page.items.map(j=>j.url||[j.title,j.company,j.city]))
-    return actual===key ? list.advance() : {state:'changed'}
+    return key===null ? list.inspect() : list.advance(key)
   })({},${JSON.stringify(city)},${JSON.stringify(query)},${JSON.stringify(signature ?? null)})`
   )
 }
@@ -124,15 +121,30 @@ export class JobView {
   }
   close() {
     this.closed = true
+    this.wake?.()
     this.host?.close()
   }
-  async command({ op, url, signature }) {
+  async command({ op, url, signature, ms }) {
     if (this.closed) return { state: 'closed' }
     if (op === 'focus') return this.host?.request({ action: 'focus' }) || { state: 'loading' }
-    assertInput(['open', 'read', 'advance', 'restore'].includes(op), '无效的窗口操作。')
+    assertInput(['open', 'read', 'advance', 'restore', 'wait'].includes(op), '无效的窗口操作。')
     assertInput(!this.busy, '请等待当前页面读取完成。')
     this.busy = true
     try {
+      // A background dashboard can have its short JavaScript timers
+      // suspended. This wait runs on the local service and never touches BOSS.
+      if (op === 'wait') {
+        assertInput(Number.isInteger(ms) && ms > 0 && ms <= 1600, '等待时间超出范围。')
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, ms)
+          this.wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        this.wake = null
+        return { state: this.closed ? 'closed' : 'elapsed' }
+      }
       if (op === 'open') {
         const next = this.plan[this.index + 1]
         assertInput(next && next.url === url, '职位页与本次搜索计划不一致。')

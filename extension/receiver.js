@@ -19,12 +19,8 @@
     )
       return respond({ state: 'changed' })
     try {
-      const page = globalThis.zhBossList.inspect()
-      if (action === 'read' || page.state !== 'ready') return respond(page)
-      // If a page appended rows by itself, let the dashboard sync them first.
-      const actual = JSON.stringify(page.items.map((j) => j.url || [j.title, j.company, j.city]))
-      if (actual !== signature) return respond({ state: 'changed' })
-      respond(globalThis.zhBossList.advance())
+      const list = globalThis.zhBossList
+      respond(action === 'read' ? list.inspect() : list.advance(signature))
     } catch {
       respond({ state: 'unknown' })
     }

@@ -7,6 +7,18 @@ const plan = ['101280100', '101280600'].map((city) => ({
   url: 'https://www.zhipin.com/web/geek/jobs?city=' + city + '&query=STM32',
 }))
 
+test('后台等待由本机服务计时，不点击网页，关闭后立刻结束', async () => {
+  const view = new JobView('', plan, () => assert.fail('计时不应启动浏览器'))
+  for (const ms of [0, -1, 0.5, 1601, '100', null]) {
+    await assert.rejects(view.command({ op: 'wait', ms }), /时间/)
+  }
+  assert.equal((await view.command({ op: 'wait', ms: 2 })).state, 'elapsed')
+  const waiting = view.command({ op: 'wait', ms: 1600 })
+  await assert.rejects(view.command({ op: 'read' }), /等待/)
+  view.close()
+  assert.equal((await waiting).state, 'closed')
+})
+
 test('内置窗口只接受计划内下一组，禁止注入脚本，遇验证时不跳转', async () => {
   const commands = []
   let gate = 'ready',

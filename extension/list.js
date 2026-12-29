@@ -9,6 +9,7 @@
     'header, nav, aside, footer, form, dialog, [role="dialog"], [aria-modal="true"], .job-detail, .job-detail-box, .job-detail-container, .job-detail-panel, .job-detail-right, .chat-wrap, .chat-content, .chat-conversation, .carousel, .swiper, .swiper-container'
   const header = ':is(#header, header, nav, .header, .nav, .user-nav, [role="navigation"])'
   const detail = 'a[href*="/job_detail/"]'
+  const candidates = cards + ', .job-card-box, .job-card-body, ' + detail
   const modal =
     'dialog, [role="dialog"], [aria-modal="true"], .dialog-wrap, .dialog-content, .boss-dialog'
   const prompt = '.login-dialog, .dialog-login, .login-mask'
@@ -28,28 +29,56 @@
     /(?:经验不限|不限经验|在校\/应届|在校生|应届(?:毕业)?生|(?<!\d)\d{1,2}\s*(?:[-~至]\s*\d{1,2})?年(?:及以上|以上|以下|以内)?)/
 
   const all = (root, selector) => Array.from(root.querySelectorAll(selector))
-  const visible = (el) => {
-    if (!el || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
-    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false
-    const rect = el.getBoundingClientRect()
-    if (!rect.width || !rect.height || rect.right <= 0) return false
-    for (let parent = el; parent; parent = parent.parentElement) {
-      if (getComputedStyle(parent).filter.includes('blur(')) return false
-    }
-    return true
-  }
-  const shown = (selector) => all(document, selector).filter(visible)
   const clean = (v) =>
     (v || '').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').trim()
-  const first = (node, ...selectors) => {
-    for (const selector of selectors) {
-      const el = all(node, selector).find(visible)
-      if (el?.innerText?.trim()) return clean(el.innerText)
+
+  // Never reuse a snapshot across requests. A new overlay, list or disabled
+  // control must be detected even on an immediate advance after an inspect.
+  function snapshot() {
+    const blur = new WeakMap()
+    const visibility = new WeakMap()
+    let nodes
+    function blurred(el) {
+      if (!el) return false
+      if (blur.has(el)) return blur.get(el)
+      const result = getComputedStyle(el).filter.includes('blur(') || blurred(el.parentElement)
+      blur.set(el, result)
+      return result
     }
-    return ''
+    function visible(el) {
+      if (!el) return false
+      if (visibility.has(el)) return visibility.get(el)
+      let result = false
+      if (
+        !el.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+      ) {
+        const rect = el.getBoundingClientRect()
+        result = rect.width > 0 && rect.height > 0 && rect.right > 0 && !blurred(el)
+      }
+      visibility.set(el, result)
+      return result
+    }
+    function first(node, ...selectors) {
+      for (const selector of selectors) {
+        for (const el of node.querySelectorAll(selector)) {
+          if (!visible(el)) continue
+          const text = el.innerText
+          if (text?.trim()) return clean(text)
+          break
+        }
+      }
+      return ''
+    }
+    return {
+      first,
+      visible,
+      shown: (selector) => all(document, selector).filter(visible),
+      cardNodes: () => (nodes ??= all(document, candidates)),
+    }
   }
 
-  function gate() {
+  function gate({ shown, visible, cardNodes }) {
     if (
       window !== window.top ||
       location.origin !== 'https://www.zhipin.com' ||
@@ -125,14 +154,14 @@
       return 'empty'
     // A passive invitation to log in does not block a public results list.
     if (
-      !shown(cards + ', .job-card-box, .job-card-body, ' + detail).length &&
-      (messages.some((s) => signin.test(s)) || signInBoxes.length)
+      (messages.some((s) => signin.test(s)) || signInBoxes.length) &&
+      !cardNodes().some(visible)
     )
       return 'login'
     return ''
   }
 
-  function signedIn() {
+  function signedIn({ shown }) {
     const links = shown(
       header + ' :is(a,button,[role="button"],[role="link"],.login-btn,.btn-login)',
     )
@@ -170,13 +199,12 @@
     return 'https://www.zhipin.com' + url.pathname
   }
 
-  function readCard(card) {
+  function readCard(card, { visible, first }) {
     if (card.closest(ignore) || !visible(card)) return
     const links = all(card, detail).filter(visible)
     if (card.matches(detail)) links.unshift(card)
     const url = links.length ? canonical(links[0]) : ''
-    if (links.length && (!url || links.some((a) => canonical(a) !== url))) return
-    const pay = first(card, '.job-salary,.salary,.salary-desc,.salary-text,.red')
+    if (links.length && (!url || links.some((a, i) => i > 0 && canonical(a) !== url))) return
     const title = (
       first(card, '.job-name', '.job-title a,.job-title .name', '.job-title') ||
       clean(links[0]?.innerText)
@@ -219,6 +247,7 @@
       labels.join(' ') +
       ' ' +
       first(card, '.job-limit,.job-info .tag-list,.job-info,.job-card-left .info')
+    const pay = first(card, '.job-salary,.salary,.salary-desc,.salary-text,.red')
     const salary = pay.match(salaryPattern)?.[0] || info.match(salaryPattern)?.[0] || ''
     const education = info.match(degree)?.[0] || ''
     const experience = info.match(years)?.[0] || ''
@@ -239,24 +268,31 @@
     return { title, company, city, url, description, salary, education, experience }
   }
 
-  function inspect() {
-    const state = gate()
+  function read(dom) {
+    const state = gate(dom)
     if (state) return { state }
     const entries = new Map()
     const roots = new Set()
-    for (const el of all(document, cards + ', .job-card-box, .job-card-body, ' + detail)) {
+    for (const el of dom.cardNodes()) {
       const card = el.closest(cards) || el.closest('.job-card-box,.job-card-body,li,article')
       if (card) roots.add(card)
     }
     for (const card of [...roots].reverse()) {
-      const job = readCard(card)
+      const job = readCard(card, dom)
       if (job) entries.set(job.url || JSON.stringify([job.title, job.company, job.city]), job)
       if (entries.size === 50) break
     }
     if (!entries.size) return { state: 'loading' }
     // Infinite scroll keeps older cards mounted. The newest tail is the batch
     // to compare with the last saved page.
-    return { state: 'ready', items: [...entries.values()].reverse(), loggedIn: signedIn() }
+    return { state: 'ready', items: [...entries.values()].reverse() }
+  }
+
+  function inspect() {
+    const dom = snapshot()
+    const result = read(dom)
+    if (result.state === 'ready') result.loggedIn = signedIn(dom)
+    return result
   }
 
   const pager =
@@ -264,7 +300,7 @@
   const arrows =
     '.ui-icon-arrow-right, .icon-arrow-right, .icon-page-next, .btn-next, .next, .page-next, .pager-next, .ant-pagination-next, [ka="page-next"], [rel="next"]'
   const buttons = 'a, button, [role="button"]'
-  function canAdvance(el) {
+  function canAdvance(el, visible) {
     if (
       !(el instanceof HTMLElement) ||
       el.closest(
@@ -313,9 +349,17 @@
     return true
   }
 
-  function advance() {
-    const { state } = inspect()
+  function advance(expectedSignature) {
+    const dom = snapshot()
+    const { shown, visible, cardNodes } = dom
+    const { state, items } = read(dom)
     if (state !== 'ready') return { state: state === 'empty' ? 'end' : state }
+    if (arguments.length) {
+      // Use the same ordered identifiers as the dashboard, including jobs
+      // without detail links. Never act on a list the dashboard didn't save.
+      const actual = JSON.stringify(items.map((j) => j.url || [j.title, j.company, j.city]))
+      if (actual !== expectedSignature) return { state: 'changed' }
+    }
     const choices = new Set()
     for (const node of all(
       document,
@@ -327,7 +371,7 @@
       ].join(','),
     )) {
       const el = node.closest(buttons) || node.closest('.next,.page-next,.btn-next') || node
-      if (canAdvance(el)) choices.add(el)
+      if (canAdvance(el, visible)) choices.add(el)
     }
     if (choices.size > 1) return { state: 'unknown' }
     if (choices.size === 1) {
@@ -339,7 +383,7 @@
     const roots = shown(lists).filter(
       (el) =>
         !el.closest(ignore) &&
-        all(el, cards + ',.job-card-box,.job-card-body,' + detail).some(visible),
+        cardNodes().some((node) => node !== el && el.contains(node) && visible(node)),
     )
     const root = roots.at(-1)
     if (!root) return { state: 'end' }
