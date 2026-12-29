@@ -22,7 +22,6 @@ const data = zipSync({
 const hashes = {
   package: sha(data),
   core: sha('core'),
-  forms: sha('forms'),
   x64: sha('x64'),
   x86: sha('x86'),
 }
@@ -54,7 +53,7 @@ function fixture(t, arch = 'x64') {
       assert.ok(args.includes('/target:winexe'))
       assert.ok(args.includes('/platform:' + arch))
       assert.ok(args.includes('/reference:' + join(options.cwd, core)))
-      assert.ok(args.includes('/reference:' + join(options.cwd, forms)))
+      assert.ok(!args.includes('/reference:' + join(options.cwd, forms)))
       assert.ok(args.includes('/reference:System.Web.Extensions.dll'))
       assert.equal(options.windowsHide, true)
       assert.ok(options.timeout > 0)
@@ -76,7 +75,7 @@ test('内置窗口并发启动只准备一次，离线复用缓存，更新源�
   assert.equal(readFileSync(join(dir, loader), 'utf8'), 'x64')
   assert.deepEqual(
     readdirSync(dir).sort(),
-    [core, forms, loader, basename(exe), basename(exe) + '.sha256'].sort(),
+    [core, loader, basename(exe), basename(exe) + '.sha256'].sort(),
   )
   assert.equal(await createJobViewBuilder(config)(priv), exe)
   assert.deepEqual(calls, { downloaded: 1, compiled: 1 })
@@ -147,7 +146,7 @@ test('编译失败只显示中文提示和错误码，临时源码清理后可�
     build(priv),
     (e) => /编译失败.*CS0001/.test(e.message) && !e.message.includes(priv),
   )
-  assert.deepEqual(readdirSync(dir).sort(), [core, forms, loader].sort())
+  assert.deepEqual(readdirSync(dir).sort(), [core, loader].sort())
   await createJobViewBuilder(config)(priv)
   assert.equal(calls.downloaded, 1)
 })

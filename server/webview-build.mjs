@@ -18,12 +18,10 @@ const url =
   '.nupkg'
 const maxBytes = 10 * 1024 * 1024
 const core = 'Microsoft.Web.WebView2.Core.dll'
-const forms = 'Microsoft.Web.WebView2.WinForms.dll'
 const loader = 'WebView2Loader.dll'
 const pins = {
   package: '5ea526bbd728adda0da4d31219267e96460494a427e4894c4e09d9f320f4b9aa',
   core: 'e6c517412c245c0f0d65fc494d4f7bf883eba3cfd7023c3f66cc1fe774ec0a22',
-  forms: '362ede7adc427ff631cd313418d6d331c01eb1f7874a5ca54911130739792145',
   x64: '2f965e10aed3b356a408978a0e6d74eb86e3e722dd008fa9ad39f68884479e85',
   x86: '64242980e4c4c125f91056589bea141cfc9218a9c667bc1d5b14b5a165e78000',
 }
@@ -94,7 +92,6 @@ function valid(file, hash) {
 async function ensureSdk(dir, arch, hashes, getPackage) {
   const files = new Map([
     ['lib/net462/' + core, hashes.core],
-    ['lib/net462/' + forms, hashes.forms],
     ['runtimes/win-' + arch + '/native/' + loader, hashes[arch]],
   ])
   const missing = [...files].filter(([name, hash]) => !valid(join(dir, basename(name)), hash))
@@ -129,7 +126,6 @@ async function compile(dir, compiler, source, file, execute) {
       'System.Drawing.dll',
       'System.Windows.Forms.dll',
       join(dir, core),
-      join(dir, forms),
     ]
     await execute(
       compiler.path,

@@ -319,6 +319,128 @@ test('窗口最小化且列表超时，给出可恢复状态，原窗口继续�
   assert.deepEqual(pages, [1])
 })
 
+const firstKey = JSON.stringify([[a.title, a.company, a.city]])
+
+test('最小化且仍正常渲染的末页沿用前台判断节奏，后台提示不要求还原', async () => {
+  const durations = []
+  for (const minimized of [false, true]) {
+    let clock = 0
+    const notes = []
+    const flow = new BrowserSearch({
+      now: () => clock,
+      wait: async (ms) => {
+        clock += ms
+      },
+      send: async () => (minimized ? { ...ready(a), minimized, rendering: true } : ready(a)),
+      progress: (s) => {
+        assert.notEqual(s.phase, 'paused')
+        notes.push(s.note)
+      },
+    })
+    assert.equal(await flow.collect(firstKey), null)
+    durations.push(clock)
+    assert.ok(clock >= 7150 && clock < 7700)
+    if (minimized) {
+      assert.match(notes[0], /后台同步/)
+      assert.doesNotMatch(notes[0], /还原/)
+    }
+  }
+  assert.equal(durations[0], durations[1])
+})
+
+test('手动还原时仍是旧列表，给予新列表完整加载时间并连续核对两次', async () => {
+  let clock = 0,
+    fresh = 0
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (ms) => {
+      clock += ms
+    },
+    progress: (s) => assert.notEqual(s.phase, 'paused'),
+    send: async () => {
+      if (clock < 14000) return { ...ready(a), minimized: true, rendering: false }
+      if (clock < 20000) return ready(a)
+      fresh++
+      return ready(b)
+    },
+  })
+  assert.deepEqual((await flow.collect(firstKey)).items, [b])
+  assert.equal(fresh, 2)
+})
+
+test('手动还原的第一帧出现验证，立即暂停，不丢弃该次结果', async () => {
+  let reads = 0,
+    verified = false
+  const flow = new BrowserSearch({
+    wait: async () => {},
+    send: async () => {
+      if (++reads === 1) return { state: 'loading', minimized: true }
+      if (reads === 2) return { state: 'verify' }
+      return ready(b)
+    },
+    progress: (s) => {
+      if (s.phase !== 'paused') return
+      assert.equal(reads, 2)
+      assert.equal(s.reason, 'verify')
+      verified = true
+      flow.resume()
+    },
+  })
+  assert.deepEqual((await flow.collect(firstKey)).items, [b])
+  assert.equal(verified, true)
+})
+
+test('后台换组时手动暂停一分钟，继续后不因暂停时间过长再次超时', async () => {
+  let clock = 0,
+    reads = 0
+  const flow = new BrowserSearch({
+    now: () => clock,
+    wait: async (ms) => {
+      if (reads === 1) {
+        flow.pause()
+        clock += 60000
+        flow.resume()
+      }
+      clock += ms
+    },
+    send: async () => (++reads < 3 ? { state: 'loading', minimized: true } : { state: 'opened' }),
+    progress: (s) => {
+      if (s.phase === 'paused') assert.equal(s.reason, 'pause')
+    },
+  })
+  await flow.open(plan[1].url)
+  assert.equal(reads, 3)
+})
+
+for (const op of ['open', 'restore']) {
+  test(op + ' 在后台持续加载 16.5 秒才提示还原，继续后完成原操作', async () => {
+    let clock = 0,
+      paused = false
+    const flow = new BrowserSearch({
+      now: () => clock,
+      wait: async (ms) => {
+        clock += ms
+      },
+      send: async (action) => {
+        assert.equal(action, op)
+        return paused ? { state: 'opened' } : { state: 'loading', minimized: true }
+      },
+      progress: (s) => {
+        if (s.phase !== 'paused') return
+        assert.equal(s.reason, 'minimized')
+        assert.match(s.note, /后台同步.*超时/)
+        assert.equal(clock, 16500)
+        paused = true
+        flow.resume()
+      },
+    })
+    flow.continued = true
+    if (op === 'open') await flow.open(plan[0].url)
+    else assert.equal(await flow.restore('广州'), true)
+    assert.equal(paused, true)
+  })
+}
+
 for (const interrupt of ['advance', 'read']) {
   test('扫码后丢失城市和搜索词，恢复到原进度且不重复写入 · ' + interrupt, async () => {
     const paused = Promise.withResolvers()

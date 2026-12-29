@@ -74,6 +74,28 @@ test('默认列表只恢复到后端原计划，重新检查验证，恢复不�
   assert.deepEqual(opened, [plan[0].url, plan[0].url])
 })
 
+test('换组或恢复前核对页面，保留最小化状态和验证提示，不返回无关职位', async () => {
+  let state = 'loading'
+  const opened = []
+  const view = new JobView('', plan, async () => ({
+    request: async ({ action, url }) => {
+      if (action === 'open') {
+        opened.push(url)
+        return { state: 'opened' }
+      }
+      return { state, minimized: true, items: [{ title: '其他岗位' }] }
+    },
+  }))
+  await view.command({ op: 'open', url: plan[0].url })
+  for (state of ['loading', 'verify', 'login', 'limit']) {
+    for (const op of ['open', 'restore']) {
+      assert.deepEqual(await view.command({ op, url: plan[1].url }), { state, minimized: true })
+    }
+  }
+  assert.deepEqual(opened, [plan[0].url])
+  assert.equal(view.index, 0)
+})
+
 test('停止等待启动中的窗口，不再导航', async () => {
   const pending = Promise.withResolvers()
   let closed = 0

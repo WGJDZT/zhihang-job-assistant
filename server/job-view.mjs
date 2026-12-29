@@ -113,6 +113,11 @@ export async function openView(priv, prepare) {
   return { request, close }
 }
 
+// Navigation prechecks must not pass unrelated list items to the dashboard.
+function navigationState({ state, minimized }) {
+  return minimized === true ? { state, minimized } : { state }
+}
+
 export class JobView {
   constructor(priv, plan, launch = openView) {
     Object.assign(this, { priv, plan, launch })
@@ -157,7 +162,7 @@ export class JobView {
           }
         } else if (this.index >= 0) {
           const page = await this.read()
-          if (!['ready', 'empty', 'lostSearch'].includes(page.state)) return { state: page.state }
+          if (!['ready', 'empty', 'lostSearch'].includes(page.state)) return navigationState(page)
         }
         if (this.closed) return { state: 'closed' }
         const result = await this.host.request({ action: 'open', url: next.url })
@@ -170,7 +175,7 @@ export class JobView {
         // may have appeared since the dashboard first detected the redirect.
         const current = await this.read()
         if (this.closed) return { state: 'closed' }
-        if (current.state !== 'lostSearch') return { state: current.state }
+        if (current.state !== 'lostSearch') return navigationState(current)
         if (this.restoredIndex === this.index) return { state: 'repeatedReset' }
         const result = await this.host.request({ action: 'open', url: this.plan[this.index].url })
         if (result.state === 'opened') this.restoredIndex = this.index

@@ -8,13 +8,14 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
 
 // One visible search window, controlled only over the launcher's private pipes.
 // No debugging port, browser profile discovery, account data or network logging.
 internal sealed class JobView : Form
 {
-    private readonly WebView2 view = new WebView2();
+    private readonly Panel view = new Panel();
+    private CoreWebView2Controller controller;
+    private Rectangle viewport;
     private readonly Label banner = new Label();
     private readonly JavaScriptSerializer json = new JavaScriptSerializer();
     private readonly string profile;
@@ -47,10 +48,32 @@ internal sealed class JobView : Form
         view.Dock = DockStyle.Fill;
         Controls.Add(view);
         Controls.Add(banner);
+        UpdateViewport(this, EventArgs.Empty);
+        view.Resize += UpdateViewport;
+        Resize += UpdateViewport;
+        LocationChanged += (sender, e) =>
+        {
+            if (controller != null && WindowState != FormWindowState.Minimized)
+                controller.NotifyParentWindowPositionChanged();
+        };
+        FormClosed += (sender, e) =>
+        {
+            if (controller != null) controller.Close();
+            controller = null;
+        };
         Shown += Run;
     }
 
     protected override bool ShowWithoutActivation { get { return true; } }
+
+    // Keep the last usable layout even if the form is minimized while the
+    // runtime starts. A zero-sized viewport can stall lazy lists and scrolling.
+    private void UpdateViewport(object sender, EventArgs args)
+    {
+        if (WindowState == FormWindowState.Minimized || view.Width <= 0 || view.Height <= 0) return;
+        viewport = view.ClientRectangle;
+        if (controller != null && controller.Bounds != viewport) controller.Bounds = viewport;
+    }
 
     private void Display(string state)
     {
@@ -62,7 +85,7 @@ internal sealed class JobView : Form
             case "limit": banner.Text = "官网提示访问受限，请回到职航停止本次搜索。"; break;
             case "changed":
             case "unknown": banner.Text = "页面未加载成功或已切换，请核对当前页面并回到职航查看任务。"; break;
-            default: banner.Text = "此窗口仅用于搜岗。完成登录或验证后，请回到职航继续任务。"; break;
+            default: banner.Text = "可最小化此窗口，职航会在后台继续搜岗。遇到登录或验证时会暂停。"; break;
         }
     }
 
@@ -173,7 +196,7 @@ internal sealed class JobView : Form
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             Activate();
-            view.Focus();
+            controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
             return State("focused");
         }
         if (action == "open")
@@ -210,7 +233,12 @@ internal sealed class JobView : Form
         if (reason != null || before != revision) return State(reason ?? "loading");
         var reply = json.DeserializeObject(result) as Dictionary<string, object>;
         if (reply == null || !reply.ContainsKey("state")) return State("unknown");
-        if (WindowState == FormWindowState.Minimized) reply["minimized"] = true;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            reply["minimized"] = true;
+            if (reply["state"] as string == "ready")
+                reply["rendering"] = controller.IsVisible && !controller.Bounds.IsEmpty;
+        }
         Display(reply["state"] as string);
         return json.Serialize(reply);
     }
@@ -221,8 +249,15 @@ internal sealed class JobView : Form
         try
         {
             var environment = await CoreWebView2Environment.CreateAsync(null, profile);
-            await view.EnsureCoreWebView2Async(environment);
-            browser = view.CoreWebView2;
+            if (IsDisposed) return;
+            // The WinForms WebView2 wrapper hides its renderer on minimize.
+            // Host the controller directly: Windows still minimizes the form,
+            // while the same document continues timers, layout and animation.
+            controller = await environment.CreateCoreWebView2ControllerAsync(view.Handle);
+            if (IsDisposed) { controller.Close(); return; }
+            controller.Bounds = viewport;
+            controller.IsVisible = true;
+            browser = controller.CoreWebView2;
             Configure();
             banner.Text = "搜索窗口已连接，正在等待职航的搜索任务…";
             output.WriteLine(State("connected"));

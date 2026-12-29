@@ -30,7 +30,7 @@ const reasons = {
   login: '官网要求登录后才能继续。已保存的岗位可继续筛选，也可以停止搜索。',
   limit: '官网提示访问受限。请停止搜索，等官网恢复后再操作。',
   unknown: '官网暂未显示可识别的职位。请查看职位页，其他平台的结果仍可筛选。',
-  minimized: '窗口最小化后，官网一直没有加载出职位。恢复窗口后可接着搜，不会重开任务。',
+  minimized: '后台同步等待官网更新超时，已保留进度。点「还原并继续」可从当前页接着搜。',
   changed: '职位页与原搜索不一致。请返回原搜索页，或停止后重新搜岗。',
   lostSearch: 'BOSS 返回了默认职位列表。点「恢复原搜索」可回到原城市和关键词，已保存的岗位会保留。',
   closed: '职位页已关闭，请停止本轮后重新搜索。',
@@ -125,19 +125,37 @@ export class BrowserSearch {
     this.pause(state)
     await this.check()
   }
-  async open(url) {
-    for (let i = 0; ; i++) {
-      const { state } = await this.request('open', { url })
-      if (state === 'opened') return
-      if (state === 'loading' && i < 12) await this.wait(500)
-      else {
-        await this.blocked(state)
-        i = -1
+  async waitForNavigation(action, payload, delay, retries) {
+    let wasMinimized = false,
+      resumes = this.resumes,
+      started,
+      waited = 0
+    while (true) {
+      const { state, minimized } = await this.request(action, payload)
+      if (state !== 'loading') return state
+      if (started === undefined || resumes !== this.resumes || (wasMinimized && !minimized)) {
+        resumes = this.resumes
+        started = this.now()
+        waited = 0
       }
+      wasMinimized = !!minimized
+      if (minimized) {
+        if (Math.max(waited, this.now() - started) >= loadTimeout) return 'minimized'
+      } else if (waited >= retries * delay) return 'loading'
+      await this.wait(delay)
+      waited += delay
+    }
+  }
+  async open(url) {
+    while (true) {
+      const state = await this.waitForNavigation('open', { url }, 500, 12)
+      if (state === 'opened') return
+      await this.blocked(state)
     }
   }
   async collect(previous) {
     let resumes = this.resumes,
+      wasMinimized = false,
       last = '',
       waited = 0,
       start = this.now(),
@@ -145,9 +163,12 @@ export class BrowserSearch {
       slow = false
     while (true) {
       if (this.hold) await this.check()
-      // The user may have paused during a read or its preceding wait. Never
-      // count that time against loading or trust a pre-pause list snapshot.
-      if (resumes !== this.resumes) {
+      const beforeRead = this.resumes
+      const result = await this.request('read')
+      if (beforeRead !== this.resumes) continue
+      // A manually restored window may still show the previous list for one
+      // frame. Restart the timers but handle any challenge in this very read.
+      if (resumes !== this.resumes || (wasMinimized && !result.minimized)) {
         resumes = this.resumes
         last = ''
         start = this.now()
@@ -155,8 +176,7 @@ export class BrowserSearch {
         waited = 0
         slow = false
       }
-      const result = await this.request('read')
-      if (resumes !== this.resumes) continue
+      wasMinimized = !!result.minimized
       const elapsed = Math.max(waited, this.now() - start)
       let delay
       if (result.state === 'ready' || result.state === 'empty') {
@@ -173,7 +193,9 @@ export class BrowserSearch {
         if (key === previous) {
           unchangedSince ??= elapsed
           const sameFor = elapsed - unchangedSince
-          if (sameFor >= unchangedTimeout && !result.minimized) return null
+          const rendering =
+            result.minimized === true && result.rendering === true && items.length > 0
+          if (sameFor >= unchangedTimeout && (!result.minimized || rendering)) return null
           delay = sameFor < 500 ? 180 : sameFor < 1500 ? 320 : 550
         } else if (key === last) return { items, key }
         else {
@@ -198,7 +220,7 @@ export class BrowserSearch {
         slow = true
         this.update({
           note: result.minimized
-            ? '职位窗口已最小化，加载可能变慢。点击「查看职位页」还原窗口。'
+            ? '正在后台同步，等待官网更新职位。已同步的岗位可先筛选。'
             : unchangedSince !== null
               ? '正在等下一页出现新岗位，列表持续不变时会转到下一组。'
               : '正在等待官网加载职位，已同步的岗位可先筛选。',
@@ -221,20 +243,15 @@ export class BrowserSearch {
   }
   async restore(label) {
     if (!this.continued) await this.blocked('lostSearch')
-    let polls = 0
     while (true) {
       await this.check()
       this.update({ note: '正在恢复原搜索 · ' + label })
-      const { state } = await this.request('restore')
+      const state = await this.waitForNavigation('restore', {}, 550, 29)
       if (state === 'opened') return true
       if (state === 'ready' || state === 'empty') return false
       if (state === 'repeatedReset')
         throw Error('BOSS 再次返回默认列表。已停止本轮搜索，已收录的岗位仍可查看。')
-      if (state === 'loading' && ++polls < 30) await this.wait(550)
-      else {
-        await this.blocked(state === 'loading' ? 'unknown' : state)
-        polls = 0
-      }
+      await this.blocked(state === 'loading' ? 'unknown' : state)
     }
   }
   async group({ run, index, maxPages, label }) {
