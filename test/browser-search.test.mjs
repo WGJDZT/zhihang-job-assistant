@@ -130,3 +130,82 @@ test('翻页后内容不变时只点击一次，不重复导入', async () => {
   assert.equal(calls.filter((x) => x === 'advance').length, 1)
   assert.equal(pages.length, 1)
 })
+
+for (const interrupt of ['advance', 'read']) {
+  test('扫码后丢失城市和搜索词，恢复到原进度且不重复写入 · ' + interrupt, async () => {
+    const paused = Promise.withResolvers()
+    let mode = 'before',
+      page = 1
+    const c = { ...b, company: '丙' }
+    const { flow, calls, pages } = setup(
+      (action, data) => {
+        if (action === 'open') return { state: 'opened' }
+        if (action === 'restore') {
+          mode = 'after'
+          page = 1
+          return { state: 'opened' }
+        }
+        if (mode === 'default') return { state: 'lostSearch' }
+        if (mode === 'before' && page === (interrupt === 'read' ? 3 : 2) && action === interrupt)
+          return { state: 'login' }
+        if (action === 'advance') {
+          if (mode === 'after' && page === 1)
+            assert.equal(data.signature, JSON.stringify([[c.title, c.company, c.city]]))
+          page++
+          return { state: 'advanced' }
+        }
+        if (page === 1) return ready(mode === 'after' ? c : a)
+        if (page === 2) return ready(b)
+        return ready({ ...a, company: '丁' })
+      },
+      (s) => {
+        if (s.phase === 'paused') paused.resolve(s)
+      },
+    )
+    const work = flow.execute(one)
+    assert.equal((await paused.promise).reason, 'login')
+    assert.deepEqual(
+      pages.map((p) => p.page),
+      [1, 2],
+    )
+    mode = 'default'
+    flow.resume()
+    assert.equal(await work, true)
+    assert.deepEqual(
+      pages.map((p) => p.page),
+      [1, 2, 3],
+    )
+    assert.deepEqual(
+      pages.flatMap((p) => p.items.map((j) => j.company)),
+      ['甲', '乙', '丁'],
+    )
+    assert.equal(calls.filter((a) => a === 'restore').length, 1)
+  })
+}
+
+test('默认页要求确认，校验过程中遇到验证先暂停，同组重复跳转不循环', async () => {
+  const blocked = Promise.withResolvers(),
+    verify = Promise.withResolvers()
+  let attempts = 0
+  const { flow, pages } = setup(
+    (action) => {
+      if (action === 'open') return { state: 'opened' }
+      if (action === 'restore') return { state: ++attempts === 1 ? 'verify' : 'opened' }
+      return { state: 'lostSearch' }
+    },
+    (s) => {
+      if (s.reason === 'lostSearch') blocked.resolve()
+      if (s.reason === 'verify') verify.resolve()
+    },
+  )
+  const work = flow.execute(one)
+  await blocked.promise
+  assert.equal(attempts, 0)
+  flow.resume()
+  await verify.promise
+  assert.equal(attempts, 1)
+  flow.resume()
+  await assert.rejects(work, /再次返回默认列表/)
+  assert.deepEqual(pages, [])
+  assert.equal(attempts, 2)
+})

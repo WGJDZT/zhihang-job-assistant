@@ -150,6 +150,7 @@ function TaskControls({ pilot }) {
   const blank = info.reason === 'blank'
   const canRetry = !blank || ['search', 'login'].includes(info.operation)
   if (blank) resumeLabel = '重试打开'
+  if (info.reason === 'lostSearch') resumeLabel = '恢复原搜索'
   if (info.reason === 'login' && !info.browserActive) {
     if (info.operation === 'search') resumeLabel = '扫码继续搜索'
     if (info.operation === 'login') resumeLabel = '继续登录'

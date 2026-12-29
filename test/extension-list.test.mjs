@@ -2,6 +2,7 @@ import test, { before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 import { readFileSync } from 'node:fs'
+import { listOperation } from '../server/job-view.mjs'
 
 const content = readFileSync(new URL('../extension/list.js', import.meta.url), 'utf8')
 let browser, page
@@ -43,6 +44,31 @@ before(async () => {
   )
 })
 after(async () => browser?.close())
+
+test('职航内置窗口区分扫码后的默认页、其他城市和验证页，不收录默认列表', async () => {
+  const check = () => page.evaluate(listOperation(list))
+  const landing = 'https://www.zhipin.com/web/geek/jobs'
+  const jobs = signed + '<ul>' + card(4).replace('广州', '东莞') + '</ul>'
+  await render(jobs, landing)
+  assert.deepEqual(await check(), { state: 'lostSearch' })
+  await render(jobs + '<div class="security-check">安全验证</div>', landing)
+  assert.deepEqual(await check(), { state: 'verify' })
+  await render(jobs + '<div class="login-mask">请先登录</div>', landing)
+  assert.deepEqual(await check(), { state: 'login' })
+  await render(jobs + '<div role="alert">访问频繁</div>', landing)
+  assert.deepEqual(await check(), { state: 'limit' })
+  for (const url of [
+    landing + '?city=101281600',
+    landing + '?query=test',
+    landing + '#other',
+    list.replace('101280100', '101281600'),
+  ]) {
+    await render(jobs, url)
+    assert.deepEqual(await check(), { state: 'changed' })
+  }
+  await render(signed + '<ul>' + card(5) + '</ul>')
+  assert.equal((await check()).state, 'ready')
+})
 
 test('扩展只导出可见职位字段，游客提示不阻断读取或翻页', async () => {
   await render(

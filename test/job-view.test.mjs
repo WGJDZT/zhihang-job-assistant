@@ -37,6 +37,31 @@ test('内置窗口只接受计划内下一组，禁止注入脚本，遇验证�
   assert.equal((await view.command({ op: 'read' })).state, 'closed')
 })
 
+test('默认列表只恢复到后端原计划，重新检查验证，恢复不推进组号', async () => {
+  let state = 'lostSearch'
+  const opened = []
+  const view = new JobView('', plan, async () => ({
+    request: async ({ action, url }) => {
+      if (action === 'open') {
+        opened.push(url)
+        return { state: 'opened' }
+      }
+      return { state }
+    },
+  }))
+  const restore = () => view.command({ op: 'restore', url: 'https://example.org/' })
+  await assert.rejects(restore(), /先打开/)
+  await view.command({ op: 'open', url: plan[0].url })
+  for (state of ['login', 'limit', 'verify', 'changed', 'loading', 'unknown', 'ready']) {
+    assert.equal((await restore()).state, state)
+  }
+  state = 'lostSearch'
+  assert.equal((await restore()).state, 'opened')
+  assert.equal((await restore()).state, 'repeatedReset')
+  assert.equal(view.index, 0)
+  assert.deepEqual(opened, [plan[0].url, plan[0].url])
+})
+
 test('停止等待启动中的窗口，不再导航', async () => {
   const pending = Promise.withResolvers()
   let closed = 0

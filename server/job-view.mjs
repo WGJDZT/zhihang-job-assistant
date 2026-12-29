@@ -30,6 +30,14 @@ export function listOperation(target, signature) {
     const url = new URL(location.href)
     const area = /^\/c(\d{9})\/?$/.exec(url.pathname)?.[1]
     const params = url.searchParams
+    // BOSS can land on the current location's default feed after QR login.
+    // Report only a signal, never its unrelated cards or a link to follow.
+    if (url.href==='https://www.zhipin.com/web/geek/jobs' ||
+        url.href==='https://www.zhipin.com/web/geek/jobs/') {
+      const current = globalThis.zhBossList.inspect()
+      if (current.state==='ready' && current.items.length) return {state:'lostSearch'}
+      return {state:current.state==='empty' ? 'changed' : current.state}
+    }
     if(url.origin !== 'https://www.zhipin.com'||url.username||url.password||
        (!area && !/^\/web\/geek\/jobs?\/?$/.test(url.pathname)) ||
        (area && area!==city) || (!area && !params.has('city')) ||
@@ -121,7 +129,7 @@ export class JobView {
   async command({ op, url, signature }) {
     if (this.closed) return { state: 'closed' }
     if (op === 'focus') return this.host?.request({ action: 'focus' }) || { state: 'loading' }
-    assertInput(['open', 'read', 'advance'].includes(op), '无效的窗口操作。')
+    assertInput(['open', 'read', 'advance', 'restore'].includes(op), '无效的窗口操作。')
     assertInput(!this.busy, '请等待当前页面读取完成。')
     this.busy = true
     try {
@@ -137,7 +145,7 @@ export class JobView {
           }
         } else if (this.index >= 0) {
           const page = await this.read()
-          if (!['ready', 'empty'].includes(page.state)) return { state: page.state }
+          if (!['ready', 'empty', 'lostSearch'].includes(page.state)) return { state: page.state }
         }
         if (this.closed) return { state: 'closed' }
         const result = await this.host.request({ action: 'open', url: next.url })
@@ -145,6 +153,17 @@ export class JobView {
         return result
       }
       assertInput(this.index >= 0, '请先打开职位页。')
+      if (op === 'restore') {
+        // Check the page again immediately before navigating. A challenge
+        // may have appeared since the dashboard first detected the redirect.
+        const current = await this.read()
+        if (this.closed) return { state: 'closed' }
+        if (current.state !== 'lostSearch') return { state: current.state }
+        if (this.restoredIndex === this.index) return { state: 'repeatedReset' }
+        const result = await this.host.request({ action: 'open', url: this.plan[this.index].url })
+        if (result.state === 'opened') this.restoredIndex = this.index
+        return result
+      }
       if (op === 'advance')
         assertInput(
           typeof signature === 'string' && signature.length <= 20000,
