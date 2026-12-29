@@ -6,6 +6,9 @@ import { importBoss } from './import-boss.mjs'
 function readList() {
   const visible = (node) => {
     if (!node || node.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+    for (let el = node; el; el = el.parentElement) {
+      if (getComputedStyle(el).filter.includes('blur(')) return false
+    }
     const rect = node.getBoundingClientRect()
     return (
       rect.width > 0 &&
@@ -197,7 +200,10 @@ export async function readVisibleJobs(page, { city = '', guard, timeoutMs = 9500
   do {
     await guard?.(page)
     const url = new URL(page.url())
-    if (url.origin !== 'https://www.zhipin.com')
+    if (
+      url.origin !== 'https://www.zhipin.com' ||
+      !/^\/(?:web\/geek\/jobs?|c\d+|zhaopin\/[\w~-]+)\/?$/.test(url.pathname)
+    )
       throw new Error('请在 BOSS 直聘官网打开职位搜索结果。')
     const { cards, empty } = await page.evaluate(readList)
     if (empty || cards.length) {

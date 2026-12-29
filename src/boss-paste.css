@@ -1,0 +1,142 @@
+.boss-entry {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-radius: 11px;
+  padding: 4px;
+  background: #eef3fa;
+}
+.boss-entry button {
+  min-height: 36px;
+  border-radius: 8px;
+  color: #546881;
+}
+.boss-entry button[aria-pressed='true'] {
+  background: white;
+  box-shadow: 0 1px 5px #284d8520;
+  color: #2463e8;
+  font-weight: 600;
+}
+.boss-paste {
+  border-top: 1px solid #e6edf6;
+  padding-top: 15px;
+}
+.boss-search .boss-paste p {
+  font-size: 13px;
+  line-height: 1.65;
+  margin-top: 5px;
+}
+.boss-search .notice {
+  margin-top: 0;
+}
+.boss-paste label,
+.boss-preview-count {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.boss-search .boss-paste label {
+  flex-direction: row;
+  margin: 11px 0;
+  font-size: 13px;
+  color: #536078;
+  justify-content: flex-start;
+}
+.boss-paste select {
+  background: white;
+  padding: 4px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.boss-search .boss-paste textarea {
+  border: 1.5px dashed #8baee8;
+  background: #f6faff;
+  border-radius: 11px;
+  padding: 15px;
+  resize: none;
+}
+.boss-search .boss-paste textarea::placeholder {
+  color: #466694;
+}
+.boss-preview {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.boss-search .boss-preview label {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  cursor: pointer;
+  gap: 12px;
+  padding: 12px;
+}
+.boss-preview label + label {
+  border-top: 1px solid #edf1f5;
+}
+.boss-preview label:hover {
+  background: #f8faff;
+}
+.boss-preview input:not(:checked) ~ span {
+  opacity: 0.65;
+}
+.boss-search .boss-preview input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  flex: none;
+}
+.boss-preview label > span:first-of-type {
+  min-width: 0;
+  flex: 1;
+}
+.boss-preview label span span,
+.boss-preview-pay em {
+  display: block;
+  color: #586a80;
+  font-size: 12px;
+  margin-top: 3px;
+  font-style: normal;
+  font-weight: 400;
+}
+.boss-preview-pay {
+  text-align: right;
+  color: #007b77;
+  max-width: 35%;
+}
+.boss-preview-pay em {
+  color: #945410;
+}
+.boss-import-note {
+  padding: 8px 24px;
+  background: #fff6e5;
+  font-size: 13px;
+  color: #945410;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 540px) {
+  .form.boss-search .words {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    flex-shrink: 0;
+    padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .boss-search .boss-preview label {
+    padding: 9px;
+    gap: 7px;
+    font-size: 13px;
+  }
+  .boss-search .searchlinks {
+    gap: 6px;
+  }
+  .boss-search .searchlinks a {
+    font-size: 13px;
+    padding-inline: 7px;
+    gap: 3px;
+  }
+  .boss-import-note {
+    padding: 8px 16px;
+  }
+}

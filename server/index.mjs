@@ -21,7 +21,7 @@ import { createPortalSearch } from './portals.mjs'
 import { PortalWindow } from './portal-window.mjs'
 import { pageChoices, portalAreas, portals } from '../shared/portals.mjs'
 import { fetchMailJobs, mailEntries } from './mailjobs.mjs'
-import { importBoss } from './import-boss.mjs'
+import { importBoss, importBossBatch } from './import-boss.mjs'
 import { BossPilot } from './boss-pilot.mjs'
 import { createBossLibrary } from './boss-library.mjs'
 import { expandKeywords, searchTerms } from './expand-keywords.mjs'
@@ -362,6 +362,7 @@ async function apply(input) {
   requireVersion(version)
   const job = catalog.get(id)
   assertInput(valid(job), '未找到岗位或岗位已过期。')
+  assertInput(!job.referenceOnly, '此岗位没有详情链接，仅供查看。')
   assertInput(job.source !== 'BOSS 直聘' || !pilot.locked, 'BOSS 任务进行中，请先结束任务。')
   if (confirm === 'submitted-on-site') {
     assertInput(!job.email, '此岗位支持邮箱直投。')
@@ -460,9 +461,12 @@ async function api(req, path, params) {
   let input
   try {
     input = JSON.parse(
-      (await readBody(req, path === '/api/boss/control' ? 2 * 1024 * 1024 : 65536)).toString(
-        'utf8',
-      ) || '{}',
+      (
+        await readBody(
+          req,
+          ['/api/boss/control', '/api/boss/import'].includes(path) ? 2 * 1024 * 1024 : 65536,
+        )
+      ).toString('utf8') || '{}',
     )
   } catch (e) {
     if (e instanceof InputError) throw e
@@ -501,6 +505,12 @@ async function api(req, path, params) {
       }
       active = next
       return state(roleChanged ? '' : city)
+    }
+    case '/api/boss/import': {
+      requireVersion(input.version)
+      const jobs = importBossBatch(input.items)
+      pilot.importListings(jobs)
+      return { jobs: localJobs(), pilot: pilot.status() }
     }
     case '/api/boss': {
       requireVersion(input.version)

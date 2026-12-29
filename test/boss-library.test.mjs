@@ -13,7 +13,7 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createBossLibrary } from '../server/boss-library.mjs'
-import { importBoss } from '../server/import-boss.mjs'
+import { importBoss, importBossBatch } from '../server/import-boss.mjs'
 
 function fixture(t) {
   const priv = mkdtempSync(join(tmpdir(), 'zhihang-jobs-'))
@@ -51,6 +51,42 @@ function job(code, overrides) {
     ...overrides,
   }
 }
+
+test('整页导入按可信编号去重，缺少详情链接只保留可评分的参考条目，重启后仍生效', (t) => {
+  const { open, read } = fixture(t)
+  const example = job('paste_001', {
+    salary: '12-18K',
+    education: '本科',
+    email: 'extra@example.org',
+  })
+  const items = importBossBatch([
+    example,
+    { ...example, url: example.url + '?token=example' },
+    { ...example, url: '', title: '硬件工程师' },
+    { ...example, url: '', title: '硬件工程师' },
+  ])
+  assert.equal(items.length, 2)
+  assert.equal(items[0].url, example.url)
+  assert.equal(items[0].salary, '12-18K')
+  assert.equal(items[0].education, '本科')
+  assert.equal(items[1].referenceOnly, true)
+  assert.match(items[1].id, /^reference-/)
+  assert.match(items[1].url, /^https:\/\/www.zhipin.com\/c101280100\//)
+  const store = open()
+  assert.equal(store.save(items).added, 2)
+  assert.equal(open().save(items).duplicates, 2)
+  assert.equal(open().catalog.get(items[1].id).referenceOnly, true)
+  assert.equal(store.save([{ ...items[1], url: example.url }]).duplicates, 0)
+  assert.doesNotMatch(JSON.stringify(read()), /token|extra@/)
+  for (const list of [
+    [],
+    [null],
+    Array(51).fill(example),
+    [{ ...example, url: 'https://example.org/' }],
+    [{ ...example, description: '邮箱 private@example.org' }],
+  ])
+    assert.throws(() => importBossBatch(list))
+})
 
 test('跨关键词和跨轮次按岗位编号去重，公开岗位也计入重复，重启后可继续添加', (t) => {
   const { open, read } = fixture(t)

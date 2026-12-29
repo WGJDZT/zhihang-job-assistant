@@ -18,8 +18,14 @@ before(async () => {
 after(async () => browser?.close())
 
 const nav = '<header><a href="/web/geek/chat">消息</a></header>'
+const guest = '<header><a href="/web/user/">登录 / 注册</a></header>'
+const scan = '<div class="login-box">扫码登录</div>'
 const verification = '<div role="dialog" id="verify">请完成安全验证</div>'
-const resume = { version: 'local-only', filename: '测试附件.docx', profile: { keywords: ['智能体'] } }
+const resume = {
+  version: 'local-only',
+  filename: '测试附件.docx',
+  profile: { keywords: ['智能体'] },
+}
 const codes = ['first_001', 'prior_002', 'other_003']
 const [first, prior, other] = codes.map((code) => 'boss-' + code)
 const title = (code) => '测试研发岗' + code
@@ -125,9 +131,17 @@ function setup(t, options = {}) {
         const path = url.pathname
         const code = codes.find((key) => details(key) === path)
         let body
-        if (path === '/web/user/') body = state.scanning ? '<div class="login-box">扫码登录</div>' : nav
-        else if (path === '/web/geek/jobs') body = nav + '<ul class="job-list-box">' + cards + '</ul>'
-        else if (code) body = renderDetail(code, state)
+        if (path === '/web/user/') body = scan
+        else if (path === '/web/geek/jobs') {
+          if (state.scanning) body = scan
+          else
+            body =
+              (state.guest ? guest : nav) +
+              '<ul class="job-list-box">' +
+              cards +
+              '</ul>' +
+              (state.challenge ? verification : '')
+        } else if (code) body = renderDetail(code, state)
         else if (path === '/web/geek/chat' && codes.includes(url.searchParams.get('job'))) {
           body = renderChat(url.searchParams.get('job'), state)
         } else return route.abort()
@@ -164,31 +178,108 @@ function setup(t, options = {}) {
     assert.equal(status.phase, phase, JSON.stringify(status))
     return status
   }
-  const command = (action, extras = {}) => pilot.command({ action, version: resume.version, ...extras })
+  const command = (action, extras = {}) =>
+    pilot.command({ action, version: resume.version, ...extras })
   async function connect() {
     await command('connect', { city: '广州' })
     if (state.scanning) {
+      assert.equal((await wait('paused')).reason, 'login')
+      await command('resume')
       await wait('login')
       assert.deepEqual(
         visits.map((u) => u.pathname),
-        ['/web/user/'],
+        ['/web/geek/jobs'],
       )
+      state.scanning = false
       await window.page.setContent(nav)
     }
     const status = await wait('idle')
     assert.ok(status.loggedIn && status.searched)
     assert.deepEqual(status.ids, [first, prior, other])
-    assert.equal(visits[1].searchParams.get('query'), '智能体')
-    assert.equal(visits[1].searchParams.get('city'), '101280100')
+    assert.equal(visits[0].searchParams.get('query'), '智能体')
+    assert.equal(visits[0].searchParams.get('city'), '101280100')
   }
   async function continueAfterCheck() {
     await window.page.locator('#verify').evaluate((node) => node.remove())
     await command('resume')
   }
-  return { pilot, command, connect, wait, state, visits, events, records, continueAfterCheck }
+  return {
+    pilot,
+    window,
+    command,
+    connect,
+    wait,
+    state,
+    visits,
+    events,
+    records,
+    continueAfterCheck,
+  }
 }
 
 suite('BOSS 直聘离线投递流程', { concurrency: true }, () => {
+  test('先搜公开职位，单独扫码登录保留本轮结果，不会自动发起沟通', async (t) => {
+    const { command, wait, window, visits, events } = setup(t, { guest: true })
+    await command('search', { city: '广州', maxPages: 1 })
+    const result = await wait('idle')
+    assert.deepEqual(
+      visits.map((u) => u.pathname),
+      ['/web/geek/jobs'],
+    )
+    assert.ok(!result.loggedIn && result.searched)
+    assert.deepEqual(result.ids, [first, prior, other])
+    await assert.rejects(command('greet', { ids: [first], confirm: 'greet-only' }), /登录/)
+    await command('login')
+    assert.equal((await wait('login')).operation, 'login')
+    await window.page.setContent(nav)
+    const done = await wait('idle')
+    assert.ok(done.loggedIn)
+    assert.deepEqual(done.ids, result.ids)
+    assert.deepEqual(done.searchStats, result.searchStats)
+    assert.deepEqual(
+      visits.map((u) => u.pathname),
+      ['/web/geek/jobs', '/web/user/'],
+    )
+    assert.deepEqual(events, [])
+  })
+
+  test('公开搜索遇到验证不读遮罩下的职位、不跳到登录页、不继续翻页', async (t) => {
+    const { command, wait, state, visits, events, continueAfterCheck } = setup(t, {
+      guest: true,
+      challenge: true,
+    })
+    await command('search', { city: '广州', maxPages: 1 })
+    const paused = await wait('paused')
+    assert.equal(paused.reason, 'verify')
+    assert.deepEqual(paused.ids, [])
+    assert.deepEqual(
+      visits.map((u) => u.pathname),
+      ['/web/geek/jobs'],
+    )
+    state.challenge = false
+    await continueAfterCheck()
+    assert.deepEqual((await wait('idle')).ids, [first, prior, other])
+    assert.deepEqual(events, [])
+  })
+
+  test('扫码后跳回空白只暂停一次，点重试才重新打开，确认后不重复搜索', async (t) => {
+    const { command, wait, window, visits, events } = setup(t)
+    await command('login')
+    await wait('login')
+    await window.page.goto('about:blank')
+    assert.equal((await wait('paused')).reason, 'blank')
+    assert.equal(visits.length, 1)
+    await command('resume')
+    await wait('login')
+    assert.deepEqual(
+      visits.map((u) => u.pathname),
+      ['/web/user/', '/web/user/'],
+    )
+    await window.page.setContent(nav)
+    assert.equal((await wait('idle')).loggedIn, true)
+    assert.deepEqual(events, [])
+  })
+
   test('模拟扫码后自动搜索，仅对选中且未沟通过的岗位开聊，获准后才发送一次附件', async (t) => {
     const { pilot, command, connect, wait, state, visits, events, records } = setup(t, {
       scanning: true,
@@ -236,10 +327,13 @@ suite('BOSS 直聘离线投递流程', { concurrency: true }, () => {
   })
 
   test('点击前出现验证保留当前岗位，点击后验证则标记待核对，恢复时不重发', async (t) => {
-    const { command, connect, wait, state, visits, events, records, continueAfterCheck } = setup(t, {
-      before: codes[0],
-      after: codes[0],
-    })
+    const { command, connect, wait, state, visits, events, records, continueAfterCheck } = setup(
+      t,
+      {
+        before: codes[0],
+        after: codes[0],
+      },
+    )
     await connect()
     await command('greet', { ids: [first, other], confirm: 'greet-only' })
     const before = await wait('paused')

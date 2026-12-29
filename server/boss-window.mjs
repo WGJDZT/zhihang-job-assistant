@@ -13,6 +13,12 @@ export class Pause extends Error {
 const loginURL = 'https://www.zhipin.com/web/user/'
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 const platform = (url) => /^https:\/\/(?:www|login)\.zhipin\.com\//.test(url)
+const blank = (page) => /^(?:about:blank(?:[?#]|$)|(?:chrome|edge)-error:\/\/)/.test(page.url())
+const blankPage = () =>
+  new Pause(
+    'blank',
+    '官网页面未加载或跳回了空白页。可点「重试打开」，若仍为空白请停止任务，改用原站搜索。',
+  )
 const detailUrl = (job) => {
   const id = job.id.slice(5)
   if (
@@ -45,25 +51,80 @@ export class BossWindow {
   get open() {
     return !!this.browser?.isConnected() && !!this.page && !this.page.isClosed()
   }
-  async connect() {
-    if (this.open) {
-      await this.page.bringToFront()
-      return
-    }
+  get blank() {
+    return this.open && blank(this.page)
+  }
+  async openPage() {
     await this.close()
     this.browser = await this.launch()
     this.context = await this.browser.newContext({ viewport: null, acceptDownloads: false })
     this.context.setDefaultTimeout(4500)
-    this.page = await this.context.newPage()
-    this.page.on('dialog', async (d) => {
+    this.context.on('dialog', async (d) => {
       await d.dismiss().catch(() => {})
     })
-    await this.page.goto(loginURL, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    this.page = await this.context.newPage()
+  }
+  // Only a login attempt can accept a replacement tab. Never switch the
+  // target of a greeting or an attachment to an arbitrary open page.
+  async recoverLoginTab() {
+    for (let i = 0; i < 8 && this.browser?.isConnected(); i++) {
+      this.interrupt()
+      if (this.open && !blank(this.page)) return
+      const other = this.context.pages().filter((p) => p !== this.page && !p.isClosed())
+      if (other.length === 1 && platform(other[0].url()) && !this.earlierTabs?.has(other[0])) {
+        this.page = other[0]
+        await this.focus()
+        return
+      }
+      if (
+        other.length > 1 ||
+        other.some((p) => this.earlierTabs?.has(p) || (!blank(p) && !platform(p.url())))
+      )
+        throw new Pause('unknown', '无法确认登录标签页，请关闭多余窗口，保留 BOSS 官方页面后继续。')
+      await delay(200)
+    }
+  }
+  async connect() {
+    if (
+      this.browser?.isConnected() &&
+      (!this.open || blank(this.page)) &&
+      this.context.pages().some((p) => p !== this.page)
+    )
+      await this.recoverLoginTab()
+    if (!this.open) await this.openPage()
+    else await this.focus()
+    this.earlierTabs = new Set(this.context.pages())
+    if (!blank(this.page)) {
+      const info = await this.inspect()
+      // Leave any QR, verification, rate limit or unknown page untouched.
+      if (info.state !== 'ready' || info.loggedIn) return
+    }
+    this.interrupt()
+    try {
+      await this.page.goto(loginURL, { waitUntil: 'domcontentloaded', timeout: 24000 })
+    } catch (error) {
+      // A redirect can interrupt goto even when the replacement page loads.
+      if (/net::ERR_(?!ABORTED)/.test(error.message)) throw blankPage()
+      if (!this.open || blank(this.page)) await this.recoverLoginTab()
+      if (!this.open || blank(this.page)) throw blankPage()
+      if (!platform(this.page.url())) throw new Pause('unknown', '请核对专用窗口中的官网地址。')
+    }
+  }
+  async loginState() {
+    try {
+      return await this.inspect()
+    } catch (e) {
+      if (!['blank', 'disconnected'].includes(e.reason)) throw e
+      await this.recoverLoginTab()
+      return this.inspect()
+    }
   }
   async close() {
     const b = this.browser
     this.browser = null
     this.page = null
+    this.context = null
+    this.earlierTabs = null
     if (b) await b.close().catch(() => {})
   }
   async focus() {
@@ -73,11 +134,12 @@ export class BossWindow {
     if (!this.open || page.isClosed())
       throw new Pause('disconnected', '专用浏览器已关闭，请重新连接。')
     this.interrupt()
+    if (blank(page)) throw blankPage()
     let status = await inspectPage(page)
     // A new SPA document can have an empty body before the header is rendered.
     for (
       let i = 0;
-      i < 8 && status.state === 'unknown' && platform(page.url()) && !page.isClosed();
+      i < 24 && status.state === 'unknown' && platform(page.url()) && !page.isClosed();
       i++
     ) {
       this.interrupt()
@@ -85,6 +147,8 @@ export class BossWindow {
       status = await inspectPage(page)
     }
     this.interrupt()
+    if (page.isClosed()) throw new Pause('disconnected', '专用浏览器已关闭，请重新连接。')
+    if (blank(page)) throw blankPage()
     return status
   }
   guard = async (page = this.page) => {
@@ -97,15 +161,24 @@ export class BossWindow {
     const info = await this.guard()
     if (!info.loggedIn) throw new Pause('login', '请在专用浏览器中登录求职者账号，然后继续。')
   }
-  async search(item, previousIds) {
-    await this.authenticated()
-    const opts = { ...item, guard: this.guard, previousIds }
+  async search(item, previousIds, { start = false, session = () => {} } = {}) {
+    const first = start && !item.sync && !previousIds
+    if (first && !this.open) await this.openPage()
+    this.interrupt()
+    const guard = async () => {
+      const info = await this.guard()
+      session(info.loggedIn)
+    }
+    // The first navigation goes directly to the query, never through login.
+    // For every subsequent page, check for a challenge before navigating.
+    if (!first || !blank(this.page)) await guard()
+    const opts = { ...item, guard, previousIds }
     const jobs = previousIds
-      ? await nextVisibleJobs(this.page, { ...opts, guard: () => this.authenticated() })
+      ? await nextVisibleJobs(this.page, opts)
       : item.sync
         ? await readVisibleJobs(this.page, opts)
         : await searchVisibleJobs(this.page, opts)
-    await this.authenticated()
+    await guard()
     return jobs
   }
   async detail(job) {

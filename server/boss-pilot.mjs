@@ -10,6 +10,7 @@ const watchInterval = 10 * 60000
 const readyToCheck = (r) => ['greeted', 'waiting', 'existing', 'resumeReview'].includes(r?.status)
 const liveJob = (j) =>
   j?.source === 'BOSS 直聘' &&
+  !j.referenceOnly &&
   !j.email &&
   j.url === 'https://www.zhipin.com/job_detail/' + j.id.slice(5) + '.html'
 
@@ -25,7 +26,7 @@ export class BossPilot {
   }) {
     Object.assign(this, { window, getResume, lookup, saveJobs, getRecord, writeRecord })
     this.phase = 'offline'
-    this.note = '在本机独立窗口扫码，登录后会按简历搜索职位。'
+    this.note = '在本机独立窗口先搜索公开职位，官网要求登录或准备沟通时再扫码。'
     this.reason = ''
     this.revision = 0
     this.changes = []
@@ -35,6 +36,7 @@ export class BossPilot {
     this.saved = readProgress(checkpoint, getResume())?.stats || null
     this.checkpointError = false
     this.searched = false
+    this.imported = false
     this.searchStats = null
     this.loggedIn = false
     this.watch = new Map()
@@ -82,6 +84,7 @@ export class BossPilot {
           : null,
       checkpointError: this.checkpointError,
       searched: this.searched,
+      imported: this.imported,
       searchStats: this.searchStats && { ...this.searchStats },
       watchIds: [...this.watch.keys()],
       nextCheck: this.nextCheck,
@@ -126,7 +129,34 @@ export class BossPilot {
     this.results.clear()
     this.newIds.clear()
     this.searched = false
+    this.imported = false
     this.searchStats = null
+  }
+  importListings(jobs) {
+    const interrupted =
+      this.phase === 'paused' && this.reason === 'blank' && this.task?.operation === 'search'
+    assertInput(
+      !this.locked || (interrupted && !this.running && !this.watch.size),
+      '请先完成或停止当前 BOSS 任务。',
+    )
+    const added = jobs.filter((job) => !this.lookup(job.id)).map((job) => job.id)
+    this.saveJobs(jobs)
+    // Only replace the displayed round after the library write succeeds.
+    this.task = null
+    this.results = new Set(jobs.map((j) => j.id))
+    this.newIds = new Set(added)
+    this.searchStats = null
+    this.searched = true
+    this.imported = true
+    this.changed([...this.results])
+    this.setPhase(
+      this.window.open ? 'idle' : 'offline',
+      '本次导入 ' +
+        jobs.length +
+        ' 个岗位，新增 ' +
+        added.length +
+        ' 个。无详情链接的岗位仅供查看。',
+    )
   }
   tick() {
     if (this.running) return
@@ -219,8 +249,13 @@ export class BossPilot {
       this.results = new Set(data.ids.filter((id) => this.lookup(id)))
       this.newIds = new Set(data.newIds.filter((id) => this.results.has(id)))
       this.searched = true
+      this.imported = false
       this.searchStats = data.stats
-      this.start('search', data.items, { allowLogin: true, cursor: data.cursor })
+      this.start('search', data.items, { cursor: data.cursor })
+      return this.status()
+    }
+    if (action === 'login') {
+      this.start('login', [])
       return this.status()
     }
     if (action === 'connect' || action === 'search' || action === 'sync') {
@@ -244,7 +279,7 @@ export class BossPilot {
         ? [{ sync: true, city: city === preferred ? '' : city }]
         : searchPlan({ words: searchTerms(resume.profile, input), city, extraCities })
       if (action === 'sync') assertInput(this.window.open, '请先连接专用浏览器。')
-      if (action !== 'connect') assertInput(plan.length, '请在搜索框输入职位关键词。')
+      assertInput(plan.length, '请在搜索框输入职位关键词。')
       this.clearResults()
       this.searchStats = {
         pages: 0,
@@ -257,7 +292,7 @@ export class BossPilot {
         keyword: '',
         page: 0,
       }
-      this.start('search', plan, { allowLogin: true })
+      this.start('search', plan)
     } else {
       const { ids, confirm } = input
       assertInput(this.window.open && this.loggedIn, '请先扫码登录 BOSS 直聘。')
@@ -295,23 +330,28 @@ export class BossPilot {
   }
   async login() {
     const t = this.task
-    if (!this.window.open) {
-      if (!t.allowLogin) throw new Pause('disconnected', '浏览器已断开，原投递任务已停止。')
-      this.loggedIn = false
-      await this.window.connect()
-    }
+    const interactive = t.operation === 'login' || t.needsLogin
+    if (interactive) await this.window.connect()
+    else if (!this.window.open) throw new Pause('disconnected', '浏览器已断开，原投递任务已停止。')
     while (true) {
       this.window.interrupt()
-      const info = await this.window.inspect()
+      const info = interactive ? await this.window.loginState() : await this.window.inspect()
       if (info.state === 'ready' && info.loggedIn) {
         this.loggedIn = true
+        t.needsLogin = false
         return
       }
       if (['verify', 'limit', 'unknown'].includes(info.state))
         throw new Pause(info.state, info.note)
       this.loggedIn = false
-      if (!t.allowLogin) throw new Pause('login', '登录已失效，请在专用窗口重新登录后继续。')
-      this.setPhase('login', '请在弹出的 BOSS 网页用手机扫码，登录求职者账号后将自动搜索。')
+      if (!interactive) throw new Pause('login', '登录已失效，请在专用窗口重新登录后继续。')
+      this.resetWatch()
+      this.setPhase(
+        'login',
+        t.operation === 'search'
+          ? '请在 BOSS 窗口扫码，登录求职者账号后将继续搜索。'
+          : '请在 BOSS 窗口扫码。登录后保留勾选，确认前不会打招呼。',
+      )
       await delay(1200)
     }
   }
@@ -350,7 +390,15 @@ export class BossPilot {
       const list = await this.window.search(
         { city: item.city, keyword: item.keyword, sync: item.sync },
         previousIds,
+        {
+          start: this.task.starting,
+          session: (signed) => {
+            if (!signed) this.resetWatch()
+            this.loggedIn = signed
+          },
+        },
       )
+      this.task.starting = false
       this.window.interrupt()
       if (list == null || (page > 1 && !list.length)) break
       previousIds = list.map((j) => j.id)
@@ -436,9 +484,10 @@ export class BossPilot {
     const t = this.task
     this.running = true
     this.stop = ''
-    this.setPhase('working', this.window.open ? '正在检查登录状态…' : '正在打开专用浏览器…')
+    this.setPhase('working', this.window.open ? '正在检查官网页面…' : '正在打开专用浏览器…')
     try {
-      await this.login()
+      if (t.operation !== 'search' || t.needsLogin) await this.login()
+      t.starting = true
       while (t.cursor < t.items.length) {
         this.window.interrupt()
         t.committed = false
@@ -449,20 +498,25 @@ export class BossPilot {
       }
       const message =
         t.operation === 'search'
-          ? t.items.length
-            ? '本次搜索找到 ' + this.results.size + ' 个不同岗位。'
-            : '已连接，请输入关键词搜索。'
-          : t.operation === 'greet'
-            ? '已处理 ' + t.cursor + ' 个岗位，请在投递记录查看结果。'
-            : '本轮已核对 ' + t.cursor + ' 个岗位，未获得同意的不会发送。'
+          ? '本次搜索找到 ' +
+            this.results.size +
+            ' 个不同岗位。' +
+            (this.loggedIn ? '' : '可以先勾选岗位，准备沟通时再扫码登录。')
+          : t.operation === 'login'
+            ? '已登录求职者账号，请核对勾选的岗位后再确认沟通。'
+            : t.operation === 'greet'
+              ? '已处理 ' + t.cursor + ' 个岗位，请在投递记录查看结果。'
+              : '本轮已核对 ' + t.cursor + ' 个岗位，未获得同意的不会发送。'
       this.task = null
       this.setPhase('idle', message)
     } catch (e) {
-      let reason = this.stop || e.reason || 'review'
+      const reason = this.stop || e.reason || (this.window.blank ? 'blank' : 'review')
       let message =
         e instanceof Pause || e instanceof InputError
           ? e.message
-          : '无法可靠识别当前页面，请核对浏览器中的登录状态、职位或聊天窗口。'
+          : reason === 'blank'
+            ? 'BOSS 页面跳回空白，任务已暂停。请重试或在原站搜索。'
+            : '无法可靠识别当前页面，请核对浏览器中的登录状态、职位或聊天窗口。'
       if (t.committed) {
         const item = t.items[t.cursor]
         this.watch.delete(item.id)
@@ -477,12 +531,28 @@ export class BossPilot {
         t.cursor++
         message += ' 本次点击的结果请手动核对，不会自动重试。'
       }
-      if (reason === 'login') {
+      if (reason === 'login' || reason === 'blank' || reason === 'unknown') {
         this.loggedIn = false
+        const hadAuthorization = this.watch.size || t.watch
         this.resetWatch()
         if (t.operation === 'greet') t.watch = false
         if (t.automatic) t.cursor = t.items.length
-        message += ' 自动发附件已关闭，请重新核对账号后在投递记录中处理。'
+        if (t.operation === 'search' && reason === 'login') {
+          t.needsLogin = true
+          message = 'BOSS 要求登录才能继续，已保存的岗位仍可查看。请扫码继续搜索。'
+        }
+        if (reason === 'blank') {
+          if (t.operation === 'search') {
+            message = t.items[t.cursor]?.sync
+              ? '专用窗口为空白页。请在原窗口打开可见职位列表后重试，或直接使用「粘贴整页」。'
+              : '专用窗口返回空白页。可点「原站搜索」复制职位列表，回到这里点「粘贴整页」。'
+          } else if (t.operation === 'login') {
+            message = '扫码页返回空白。可重试打开，或停止后在日常浏览器手动沟通。勾选会保留。'
+          } else {
+            message = '沟通页面已变为空白，已暂停。请停止任务并在原站核实记录，避免重复联系。'
+          }
+        }
+        if (hadAuthorization) message += ' 自动发附件已关闭，请重新核对账号后在投递记录中处理。'
       }
       if (!this.window.open || reason === 'stop' || reason === 'version') {
         this.task = null

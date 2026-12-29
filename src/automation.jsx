@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   ScanLine,
+  Search,
   Pause,
   Play,
   LogOut,
@@ -21,6 +22,7 @@ import {
 import { api, Modal, Company } from './ui'
 import { ScopeButton, SearchStats } from './search-options'
 import { remainingJobs, reviewBatch } from './batch-review'
+import { bossSearchUrl } from '../server/boss.mjs'
 import './batch-review.css'
 
 const submitted = (r) => r.status !== 'failed' || r.needsReview
@@ -136,12 +138,69 @@ export function usePilot(state, setState, setSelected) {
   }
 }
 
+// Both the search bar and the review dialog can own the active login flow.
+// Keep recovery controls reachable while the native dialog blocks the page.
+function TaskControls({ pilot }) {
+  const { info, command, updating } = pilot
+  const paused = info.phase === 'paused'
+  const disabled = updating || info.phase === 'stopping'
+  const action = (name) => () => command(name).catch(() => {})
+  let resumeLabel = '继续任务'
+  const blank = info.reason === 'blank'
+  const canRetry = !blank || ['search', 'login'].includes(info.operation)
+  if (blank) resumeLabel = '重试打开'
+  if (info.reason === 'login') {
+    if (info.operation === 'search') resumeLabel = '扫码继续搜索'
+    if (info.operation === 'login') resumeLabel = '继续登录'
+  }
+  return (
+    <>
+      {info.connected && (
+        <button className="text focus-boss" onClick={action('focus')} disabled={updating}>
+          <SquareArrowOutUpRight />
+          查看窗口
+        </button>
+      )}
+      {info.running && info.phase !== 'login' && (
+        <button className="secondary" onClick={action('pause')} disabled={disabled}>
+          <Pause />
+          暂停
+        </button>
+      )}
+      {(paused || info.running) && (
+        <button className="secondary" onClick={action('stop')} disabled={disabled}>
+          <StopCircle />
+          停止
+        </button>
+      )}
+      {paused && blank && info.operation === 'search' && info.searchStats?.keyword && (
+        <a
+          className="secondary"
+          href={bossSearchUrl(info.searchStats.keyword, info.searchStats.city)}
+          target="_blank"
+          rel="noreferrer"
+        >
+          <SquareArrowOutUpRight />
+          原站搜索
+        </a>
+      )}
+      {paused && canRetry && (
+        <button className="primary" disabled={disabled} onClick={action('resume')}>
+          {info.reason === 'login' ? <ScanLine /> : <Play />}
+          {resumeLabel}
+        </button>
+      )}
+    </>
+  )
+}
+
 export function PilotBar({
   pilot,
   resume,
   scope,
   librarySize,
   start,
+  pastePage,
   history,
   showRecords,
   onlyLive,
@@ -162,9 +221,14 @@ export function PilotBar({
       })
     : ''
   const text =
-    p.phase === 'offline' && !fault && !p.reason && !p.connected && p.note.startsWith('在本机')
+    p.phase === 'offline' &&
+    !p.reason &&
+    !p.searched &&
+    !p.connected &&
+    p.note?.startsWith('在本机')
       ? scope.summary
       : p.note
+  const repeat = p.connected && p.searched
   return (
     <section
       className={
@@ -183,7 +247,7 @@ export function PilotBar({
           ) : p.loggedIn ? (
             <MonitorCheck />
           ) : (
-            <ScanLine />
+            <Search />
           )}
         </span>
         <div className="pilot-body">
@@ -197,17 +261,17 @@ export function PilotBar({
                   : active
                     ? '执行中'
                     : p.loggedIn
-                      ? '已连接'
-                      : '未连接'}
+                      ? '已登录'
+                      : '公开搜索'}
             </span>
-            {p.total > 0 && p.operation !== 'search' && (
+            {p.total > 0 && ['greet', 'attach'].includes(p.operation) && (
               <small>
                 {p.position} / {p.total}
               </small>
             )}
           </div>
           <p role="status">{fault || text}</p>
-          {p.total > 0 && (
+          {p.total > 0 && p.operation !== 'login' && (
             <div className="pilot-progress">
               <i style={{ width: Math.round((p.position * 100) / p.total) + '%' }} />
             </div>
@@ -219,10 +283,17 @@ export function PilotBar({
               <X />
             </button>
           )}
-          {p.connected && (
-            <button className="text focus-boss" onClick={action('focus')}>
-              <SquareArrowOutUpRight />
-              查看窗口
+          <TaskControls pilot={pilot} />
+          {!history && (!locked || (wait && p.reason === 'blank' && p.operation === 'search')) && (
+            <button className="text" onClick={pastePage} disabled={updating || !!watch}>
+              <ClipboardCheck />
+              粘贴整页
+            </button>
+          )}
+          {!locked && !p.loggedIn && (
+            <button className="text login-boss" onClick={action('login')} disabled={updating}>
+              <ScanLine />
+              扫码登录
             </button>
           )}
           {!locked && !history && <ScopeButton scope={scope} disabled={updating} />}
@@ -232,40 +303,14 @@ export function PilotBar({
               同步当前页
             </button>
           )}
-          {active && p.phase !== 'login' && (
-            <button
-              className="secondary"
-              onClick={action('pause')}
-              disabled={updating || p.phase === 'stopping'}
-            >
-              <Pause />
-              暂停
-            </button>
-          )}
-          {locked && (
-            <button
-              className="secondary"
-              onClick={action('stop')}
-              disabled={updating || p.phase === 'stopping'}
-            >
-              <StopCircle />
-              停止
-            </button>
-          )}
-          {wait && (
-            <button className="primary" disabled={updating} onClick={action('resume')}>
-              <Play />
-              继续任务
-            </button>
-          )}
           {!locked && (
             <button
               className="primary start-boss"
               disabled={updating}
-              onClick={() => start(p.connected ? 'search' : 'connect')}
+              onClick={() => start('search')}
             >
-              {p.connected ? <RefreshCw /> : <ScanLine />}
-              {p.connected ? '重新搜岗' : '扫码登录并搜岗'}
+              {repeat ? <RefreshCw /> : <Search />}
+              {repeat ? '重新搜岗' : '搜索 BOSS 岗位'}
             </button>
           )}
           {p.connected && !locked && (
@@ -274,6 +319,7 @@ export function PilotBar({
               title="关闭专用窗口并停止自动检查"
               aria-label="断开 BOSS"
               onClick={action('disconnect')}
+              disabled={updating}
             >
               <LogOut />
             </button>
@@ -308,7 +354,7 @@ export function PilotBar({
             (p.searched ? (
               <div className="library-switch" aria-label="BOSS 岗位范围">
                 <button aria-pressed={onlyLive} onClick={() => setOnlyLive(true)}>
-                  本次搜索 {p.ids.length}
+                  {p.imported ? '本次导入' : '本次搜索'} {p.ids.length}
                 </button>
                 <button aria-pressed={!onlyLive} onClick={() => setOnlyLive(false)}>
                   累计岗位 {librarySize}
@@ -361,7 +407,15 @@ export function BossConfirm({
     [checking, items, records],
   )
   const locked = info.running || info.phase === 'paused'
+  const signedIn = info.connected && info.loggedIn
+  const canManage = locked && ['search', 'login'].includes(info.operation)
   const attachments = checking || watch
+  useEffect(() => {
+    if (!signedIn || locked) {
+      setChecked(false)
+      setCurrent(false)
+    }
+  }, [signedIn, locked])
   function remove(ids) {
     if (updating || !ids.length) return
     setEdits((prior) => [...prior, ids])
@@ -378,7 +432,7 @@ export function BossConfirm({
   }
   async function confirm() {
     if (updating || locked || !items.length) return
-    if (!info.loggedIn || !info.connected) return setError('请先返回列表，点击“扫码登录并搜岗”。')
+    if (!signedIn) return setError('请扫码登录，再核对本次选择。')
     if (attachments && !checked) return setError('请先核对 BOSS 附件文件名和内容。')
     try {
       const ids = items.map((j) => j.id)
@@ -445,7 +499,7 @@ export function BossConfirm({
                 {resume.warning}
               </div>
             )}
-            {checking && items.length === 1 && (
+            {checking && items.length === 1 && signedIn && !locked && (
               <label className="checkline">
                 <input
                   type="checkbox"
@@ -550,23 +604,36 @@ export function BossConfirm({
             </div>
           ))}
         </div>
-        {!info.loggedIn && <p className="error">请先在列表上方扫码登录，再选择要沟通的岗位。</p>}
-        {locked && <p className="error">请先完成或结束当前 BOSS 任务。</p>}
       </div>
       <div className="batch-footer">
-        {attachments && (
-          <label>
-            <input
-              type="checkbox"
-              checked={checked}
-              disabled={updating || !items.length}
-              onChange={(e) => {
-                setChecked(e.target.checked)
-                setError('')
-              }}
-            />
-            我已核对 BOSS 同名附件内容，授权获同意后发送
-          </label>
+        {canManage ? (
+          <div className="login-progress">
+            <p role="status">{pilot.fault || info.note}</p>
+            <div className="pilot-actions">
+              <TaskControls pilot={pilot} />
+            </div>
+          </div>
+        ) : locked ? (
+          <p className="error">请先完成或结束当前 BOSS 任务。</p>
+        ) : !signedIn ? (
+          <p className="login-progress" role="status">
+            {pilot.fault || '扫码后会保留本次选择。登录成功后仍需你确认，才会执行操作。'}
+          </p>
+        ) : (
+          attachments && (
+            <label>
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={updating || !items.length}
+                onChange={(e) => {
+                  setChecked(e.target.checked)
+                  setError('')
+                }}
+              />
+              我已核对 BOSS 同名附件内容，授权获同意后发送
+            </label>
+          )
         )}
         {error && <p className="error">{error}</p>}
         <div className="modal-footer">
@@ -583,14 +650,27 @@ export function BossConfirm({
               取消
             </button>
           )}
-          <button
-            className="primary"
-            disabled={updating || locked || !info.loggedIn || !info.connected || !items.length}
-            onClick={confirm}
-          >
-            {checking ? <Send /> : <MessageCircle />}
-            {checking ? '检查并发送' : '确认打招呼'}（{items.length}）
-          </button>
+          {!signedIn && !locked ? (
+            <button
+              key="login"
+              className="primary"
+              disabled={updating || !items.length}
+              onClick={() => command('login').catch(() => {})}
+            >
+              <ScanLine />
+              扫码登录
+            </button>
+          ) : (
+            <button
+              key="confirm"
+              className="primary"
+              disabled={updating || locked || !signedIn || !items.length}
+              onClick={confirm}
+            >
+              {checking ? <Send /> : <MessageCircle />}
+              {checking ? '检查并发送' : '确认打招呼'}（{items.length}）
+            </button>
+          )}
         </div>
       </div>
     </Modal>

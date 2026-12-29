@@ -84,9 +84,15 @@
   gap: 10px;
   flex-wrap: wrap;
 }
-.pilot-actions button {
+.pilot-actions button,
+.pilot-actions a {
   font-size: 13px;
   gap: 6px;
+}
+.pilot-actions a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }
 .pilot-actions .primary,
 .pilot-actions .secondary {
@@ -110,6 +116,22 @@
 .pilot-actions .focus-boss {
   color: #4b6580;
   margin-right: 5px;
+}
+.pilot-actions .login-boss {
+  color: #007b77;
+  min-height: 35px;
+}
+.batch-footer .login-progress {
+  margin: 12px 24px 0;
+  padding: 10px 13px;
+  background: #f1f6ff;
+  border-radius: 10px;
+  font-size: 13px;
+  color: #385779;
+  overflow-wrap: anywhere;
+}
+.login-progress .pilot-actions {
+  margin-top: 8px;
 }
 .pilot-sub {
   border-top: 1px solid #dfedf0;
@@ -251,6 +273,12 @@
   }
 }
 @media (max-width: 730px) {
+  .batch-footer .login-progress {
+    margin: 10px 16px 0;
+  }
+  .pilot.initial .login-boss svg {
+    display: none;
+  }
   .pilot {
     margin-top: 13px;
     padding: 13px 12px;

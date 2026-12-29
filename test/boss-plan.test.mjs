@@ -22,6 +22,7 @@ function setup(t, load, initial = []) {
   const pilot = new BossPilot({
     window,
     getResume: () => ({ profile, version: 'local' }),
+    lookup: (id) => (catalog.has(id) ? { id } : null),
     saveJobs(list) {
       saved.push(list.map((j) => j.id))
       const before = catalog.size
@@ -197,4 +198,24 @@ test('每个搜索组的页数、城市和推荐词由服务端校验', async (t
   await assert.rejects(command('search', { keywords: ['未推荐的词'] }), /职位词/)
   await assert.rejects(command('search', { query: 'abc@example.org' }), /个人信息/)
   assert.equal(visited.length, 0)
+})
+
+test('空白暂停后可直接导入，保留已有岗位，未确认搜索或验证期间不替换任务', async (t) => {
+  let reason = 'blank'
+  const { pilot, command, wait, catalog } = setup(t, () => {
+    throw new Pause(reason, '中断')
+  }, [1])
+  await command('search', { city: '广州' })
+  assert.equal((await wait()).reason, 'blank')
+  pilot.importListings([job(2), job(3)])
+  assert.equal(pilot.status().locked, false)
+  assert.equal(pilot.status().imported, true)
+  assert.deepEqual(pilot.status().ids, [job(2).id, job(3).id])
+  assert.ok(catalog.has(job(1).id))
+  reason = 'verify'
+  await command('search', { city: '深圳' })
+  assert.equal((await wait()).reason, 'verify')
+  assert.equal(pilot.status().imported, false)
+  assert.throws(() => pilot.importListings([job(4)]), /请先完成/)
+  assert.ok(!catalog.has(job(4).id))
 })

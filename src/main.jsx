@@ -138,7 +138,9 @@ function App() {
   }
   async function start(action) {
     try {
-      if (scope.error && (action === 'connect' || action === 'search')) return notice(scope.error)
+      if (pilot.updating || pilot.info?.running || pilot.info?.phase === 'paused')
+        return notice('请先完成或停止当前 BOSS 任务。')
+      if (scope.error && action === 'search') return notice(scope.error)
       if (
         await pilot.command(
           action,
@@ -242,7 +244,9 @@ function App() {
           : '暂未识别求职方向，请输入职位词搜索',
       )
       search(s.resume, prefer)
-      if (s.pilot?.loggedIn && s.resume.bossKeywords.length) {
+      // Only a new resume or direction starts a browser automatically.
+      // Reloading the dashboard and correcting education leave it alone.
+      if (s.pilot && s.resume.bossKeywords?.length) {
         setMode('boss')
         toggleLive(true)
         pilot
@@ -344,16 +348,21 @@ function App() {
             : 0) || byScore(a, b),
     )
   const bossPanel = () => setModal({ type: 'boss' })
-  function added({ id, jobs }) {
-    toggleLive(false)
-    searcher.reset()
-    setState((s) => ({ ...s, jobs }))
+  const pastePage = () => setModal({ type: 'boss', bulk: true })
+  function added({ id, jobs, pilot: imported }) {
+    toggleLive(!!imported)
+    setState((s) => ({ ...s, jobs, pilot: imported || s.pilot }))
     go(0)
     setMode('boss')
+    if (imported) {
+      close()
+      notice(imported.note)
+      return
+    }
     detail(jobs.find((j) => j.id === id))
   }
   const selectedIds = new Set(selected)
-  const options = visible.filter((j) => !done(j)),
+  const options = visible.filter((j) => !j.referenceOnly && !done(j)),
     chosen = options.filter((j) => selectedIds.has(j.id))
   const n = chosen.length,
     m = chosen.filter((j) => j.email).length,
@@ -373,16 +382,6 @@ function App() {
   }
   function changeCity(v) {
     changeFilter(setCity, v)
-    if (
-      mode === 'boss' &&
-      !pilot.info?.connected &&
-      v &&
-      v !== prefer &&
-      !jobs.some((j) => isBoss(j) && j.city.includes(v) && (!focused || j.directionMatch !== false))
-    ) {
-      setMode('')
-      notice('本地暂无该城市的 BOSS 职位，已切换到全部渠道。')
-    }
     if (!tab) search(resume, v, query.trim())
   }
   function choose(job, value) {
@@ -423,6 +422,7 @@ function App() {
       scope={scope}
       librarySize={jobs.filter(isBoss).length}
       start={start}
+      pastePage={pastePage}
       history={tab === 2}
       showRecords={() => go(2)}
       onlyLive={onlyLive}
@@ -435,6 +435,8 @@ function App() {
   }
   const detail = (j) => setModal({ type: 'detail', job: j })
   const searchLabel = tab === 1 ? '筛选收藏' : '联网搜索'
+  const bossSearch = tab === 0 && mode === 'boss' && pilot.info?.operation === 'search'
+  const findingJobs = tab === 0 && (mode === 'boss' ? bossSearch && pilot.info.running : busy)
   return (
     <>
       <header>
@@ -534,9 +536,8 @@ function App() {
                       onSubmit={(e) => {
                         e.preventDefault()
                         if (tab === 1) return
-                        mode === 'boss'
-                          ? start(pilot.info.connected ? 'search' : 'connect')
-                          : search(resume, city, query.trim(), true)
+                        if (mode === 'boss') start('search')
+                        else search(resume, city, query.trim(), true)
                       }}
                     >
                       <button title={searchLabel} aria-label={searchLabel}>
@@ -592,10 +593,8 @@ function App() {
                     {mode === 'boss' ? (
                       <small>
                         {activeList
-                          ? '本次搜索 · 已去重'
-                          : pilot.info.connected
-                            ? '本机累计岗位'
-                            : '本机累计 ' + jobs.filter(isBoss).length + ' 个 · 扫码后可更新'}
+                          ? (pilot.info.imported ? '本次导入' : '本次搜索') + ' · 已去重'
+                          : '本机累计 ' + jobs.filter(isBoss).length + ' 个'}
                       </small>
                     ) : portal ? (
                       <small>公开职位 · 原站申请</small>
@@ -677,7 +676,7 @@ function App() {
                         <Checkbox
                           label={'选择 ' + j.title}
                           checked={selectedIds.has(j.id) && !done(j)}
-                          disabled={!!done(j)}
+                          disabled={j.referenceOnly || !!done(j)}
                           change={(on) => choose(j, on)}
                         />
                       </label>
@@ -747,7 +746,7 @@ function App() {
                     </article>
                   ))}
                   {!visible.length &&
-                    (busy ? (
+                    (findingJobs ? (
                       <Empty
                         icon={LoaderCircle}
                         title="正在查找匹配岗位…"
@@ -760,6 +759,11 @@ function App() {
                         detail="点击岗位右侧的书签，就可以保存到这里。"
                         action={() => go(0)}
                         button="查看推荐岗位"
+                      />
+                    ) : bossSearch && pilot.info.phase === 'paused' ? (
+                      <Empty
+                        title="BOSS 搜索已暂停"
+                        detail="可以在上方处理暂停的任务，或切换渠道查看其他岗位。"
                       />
                     ) : (
                       <Empty
@@ -881,8 +885,8 @@ function App() {
             </p>
             <h3>岗位来源</h3>
             <p>
-              BOSS
-              直聘扫码后会按设置逐组翻页，以职位编号在本机去重保存。未连接时展示已保存的岗位。以下来源联网查询。
+              BOSS 直聘先按设置搜索公开可见的岗位，逐组翻页并按职位编号去重保存。
+              平台要求登录时搜索会暂停，扫码后可继续。打招呼或发送附件前需要登录并确认。
             </p>
             {status?.sources?.map((a) => (
               <p key={a.name}>
@@ -916,6 +920,16 @@ function App() {
       {modal?.type === 'boss' && (
         <BossSearch
           resume={resume}
+          bulk={modal.bulk}
+          pausedSearch={pilot.info?.operation === 'search' && pilot.info.reason === 'blank'}
+          initialKeyword={
+            modal.bulk && pilot.info?.reason === 'blank'
+              ? pilot.info.searchStats?.keyword
+              : undefined
+          }
+          initialCity={
+            modal.bulk && pilot.info?.reason === 'blank' ? pilot.info.searchStats?.city : undefined
+          }
           city={city}
           query={query}
           words={[...scope.keywords, ...scope.customKeywords]}

@@ -2,8 +2,19 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { atomicWritePrivate, ensurePrivateDir } from './launch-service.mjs'
+import { referenceFields } from './import-boss.mjs'
 
 function isBossJob(job) {
+  if (job?.referenceOnly === true) {
+    if (
+      job.source !== 'BOSS 直聘' ||
+      job.email ||
+      ![job.title, job.company, job.city].every((s) => typeof s === 'string' && s.trim())
+    )
+      return false
+    const expected = referenceFields(job)
+    return job.id === expected.id && job.url === expected.url
+  }
   return (
     job?.source === 'BOSS 直聘' &&
     !job.email &&
@@ -39,6 +50,7 @@ function mergeJob(old, job) {
   // Copy only job data, never recipients, scores, session data or tracked links.
   const { id, source, title, company, url } = job
   const merged = { id, source, title, company, url }
+  if (job.referenceOnly) merged.referenceOnly = true
   const tags = new Set()
   for (const row of [old, job]) {
     if (!row) continue

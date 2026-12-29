@@ -413,7 +413,8 @@ export function Import({ close, accept }) {
         {error && <p className="error">{error}</p>}
         <div className="notice">
           <ShieldCheck />
-          简历仅保存在本机。解析后会自动搜索相关岗位，确认投递前不会把简历发给招聘方。
+          简历仅保存在本机。识别到职位词后会打开 BOSS 直聘专用窗口，搜索各平台的公开岗位。
+          确认投递前不会把简历发给招聘方。
         </div>
       </div>
     </Modal>
@@ -491,6 +492,7 @@ export function Star({ active, toggle }) {
   )
 }
 export function Channel({ job, record }) {
+  if (job.referenceOnly) return <span className="channel">仅供查看</span>
   if (record?.needsReview)
     return (
       <span className="channel review-mail">
@@ -610,41 +612,45 @@ export function Detail({ job: j, record, close, apply, pinned, pin }) {
         </p>
         <div className="notice">
           <Info />
-          {boss
-            ? '可在专用窗口登录后发起沟通。只有招聘方明确同意后，才会尝试发送已核对的附件。'
-            : j.email
-              ? '简历投递邮箱为 ' + j.email + '，请在发送前核对招聘原文。'
-              : '需要在招聘原站完成申请。确认已提交后，可手动记入投递记录。'}
+          {j.referenceOnly
+            ? '没有复制到职位详情链接。此条仅供查看和收藏，请到原站核实公司和岗位。'
+            : boss
+              ? '可在专用窗口登录后发起沟通。只有招聘方明确同意后，才会尝试发送已核对的附件。'
+              : j.email
+                ? '简历投递邮箱为 ' + j.email + '，请在发送前核对招聘原文。'
+                : '需要在招聘原站完成申请。确认已提交后，可手动记入投递记录。'}
         </div>
       </div>
       <div className="modal-footer">
         <a className="secondary" href={j.url} target="_blank" rel="noreferrer">
-          查看原文
+          {j.referenceOnly ? '原站搜索' : '查看原文'}
           <ExternalLink />
         </a>
-        <button disabled={!!done} className="primary" onClick={apply}>
-          {done ? (
-            <>
-              <Check />
-              {progressNames[record.status] || '已投递'}
-            </>
-          ) : j.email ? (
-            <>
-              <Send />
-              {record?.needsReview ? '核对发件' : '投递简历'}
-            </>
-          ) : boss ? (
-            <>
-              <Send />
-              BOSS 打招呼
-            </>
-          ) : (
-            <>
-              <Globe2 />
-              {portalKey(j.source) ? '查看申请清单' : '官网申请'}
-            </>
-          )}
-        </button>
+        {!j.referenceOnly && (
+          <button disabled={!!done} className="primary" onClick={apply}>
+            {done ? (
+              <>
+                <Check />
+                {progressNames[record.status] || '已投递'}
+              </>
+            ) : j.email ? (
+              <>
+                <Send />
+                {record?.needsReview ? '核对发件' : '投递简历'}
+              </>
+            ) : boss ? (
+              <>
+                <Send />
+                BOSS 打招呼
+              </>
+            ) : (
+              <>
+                <Globe2 />
+                {portalKey(j.source) ? '查看申请清单' : '官网申请'}
+              </>
+            )}
+          </button>
+        )}
       </div>
     </Modal>
   )

@@ -67,6 +67,7 @@ test('普通搜索页等待可见列表，提取新旧卡片，排除隐藏和�
     <main hidden>
       <ul class="rec-job-list">${current}${older}${current}
         <div hidden>${older.replace('jk_456789', 'hidden123')}</div>
+        <div style="filter:blur(5px)">${older.replace('jk_456789', 'blurred123')}</div>
         ${older.replace('www.zhipin.com', 'www.zhipin.com.example.org').replace('jk_456789', 'outside123')}
       </ul>
       ${panel}

@@ -391,6 +391,44 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
 
   const version = uploadedState.resume.version
   assert.equal(uploadedState.portalWindow, null)
+  const item = {
+    title: 'AI应用工程师',
+    company: '示例企业',
+    city: '广州',
+    url: '',
+    salary: '10-20K',
+    description: 'Python SQL 数据处理',
+  }
+  const postBatch = (data) =>
+    fetch(base + '/api/boss/import', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ version, items: [item], ...data }),
+    })
+  assert.equal((await postBatch({ version: 'stale' })).status, 400)
+  assert.equal(
+    (await postBatch({ items: [item, { ...item, url: 'https://example.org/' }] })).status,
+    400,
+  )
+  const imported = await postBatch({
+    items: [
+      item,
+      item,
+      { ...item, title: 'AI开发工程师', url: 'https://www.zhipin.com/job_detail/batch_123.html' },
+    ],
+  }).then((res) => res.json())
+  assert.equal(imported.pilot.imported, true)
+  assert.equal(imported.pilot.ids.length, 2)
+  assert.equal(imported.pilot.newIds.length, 2)
+  const ref = imported.jobs.find((j) => j.referenceOnly)
+  assert.ok(ref.score > 0 && imported.pilot.ids.includes(ref.id))
+  assert.deepEqual((await postBatch({}).then((res) => res.json())).pilot.newIds, [])
+  const blocked = await fetch(base + '/api/apply', {
+    method: 'POST',
+    headers: apiHeaders,
+    body: JSON.stringify({ version, id: ref.id, confirm: 'submitted-on-site' }),
+  })
+  assert.equal(blocked.status, 400)
   for (const [path, fields] of [
     ['search', { page: 2 }],
     ['search', { page: 6, targets: ['51job@广州'] }],
