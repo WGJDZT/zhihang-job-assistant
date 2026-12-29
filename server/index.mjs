@@ -6,6 +6,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readResume, InputError, limit, assertInput } from './resume.mjs'
 import { analyzeResume, matchJob, roleOptions } from './match.mjs'
+import { educationOptions } from './education.mjs'
 import {
   assertMailReview,
   createMailer,
@@ -115,16 +116,17 @@ register(pins)
 register(starter)
 const storeBossJobs = createBossLibrary({ priv, valid, lookup: (id) => catalog.get(id), register })
 register(load(join(priv, 'listings.json'), []).filter((j) => j.seenAt > Date.now() - 24 * 3600000))
-function makeResume(file, selectedRole = '') {
+function makeResume(file, selectedRole = '', selectedEducation = '') {
   const profile = {
-    ...analyzeResume(file.text, file.filename, new Date(), selectedRole),
+    ...analyzeResume(file.text, file.filename, new Date(), selectedRole, selectedEducation),
     preferredCities: ['广州', '深圳'],
   }
   const warning = /@(?:163|qq|126|gmail|hotmail|outlook)com\b/i.test(file.text)
     ? '简历中有邮箱域名可能漏写了英文句点，请检查原件，确认无误后再投递。'
     : ''
+  // A degree correction invalidates old scores, not the job-search plan.
   const fingerprint = createHash('sha256').update(file.data).update(selectedRole).digest('hex')
-  return { ...file, profile, warning, version: randomUUID(), fingerprint }
+  return { ...file, profile, selectedRole, warning, version: randomUUID(), fingerprint }
 }
 try {
   const cd = load(join(priv, 'resume.json'), load(join(priv, 'default.json'), null))
@@ -132,6 +134,7 @@ try {
     active = makeResume(
       await readResume(cd.filename, Buffer.from(cd.base64, 'base64')),
       roleOptions.includes(cd.selectedRole) ? cd.selectedRole : '',
+      educationOptions.includes(cd.selectedEducation) ? cd.selectedEducation : '',
     )
 } catch {
   console.warn('未能载入上次使用的简历，请打开网页重新导入。')
@@ -143,6 +146,7 @@ function resumeInfo() {
   return {
     profile,
     roleOptions,
+    educationOptions,
     bossKeywords: expandKeywords(profile),
     filename,
     version,
@@ -170,10 +174,10 @@ function localJobs(city, jobs = [...catalog.values()]) {
     profile && city && city !== '广深优先' ? { ...profile, preferredCities: [city] } : profile,
   )
 }
-function state() {
+function state(city) {
   return {
     resume: resumeInfo(),
-    jobs: localJobs(),
+    jobs: localJobs(city),
     records,
     pins: pins.map((j) => j.id),
     portalWindow: portalWindow.status(),
@@ -233,14 +237,14 @@ async function controlPortal({ action, version, portal, keyword, city }) {
       assertInput(typeof keyword === 'string' && !!keyword.trim(), '请输入职位词。')
       assertInput(typeof city === 'string' && /^[\p{Script=Han}]{1,10}$/u.test(city), '城市名称无效。')
       const [word] = searchTerms(active.profile, { query: keyword })
-      await portalWindow.connect({ portal, version, city, keyword: word })
+      await portalWindow.connect({ portal, version: active.fingerprint, city, keyword: word })
     } else if (action === 'close') {
       assertInput(!portalWindow.open || portalWindow.status()?.portal === portal, '专用窗口已切换。')
       await portalWindow.close()
     } else {
       assertInput(action === 'sync', '不支持的窗口操作。')
       const current = portalWindow.status()
-      const { jobs } = await portalWindow.sync({ portal, version })
+      const { jobs } = await portalWindow.sync({ portal, version: active.fingerprint })
       requireVersion(version)
       info = saveListings([{ jobs }])
       info.jobs = localJobs(current.city === '全国' ? '' : current.city, jobs)
@@ -473,17 +477,30 @@ async function api(req, path, params) {
       return controlPortal(input)
     case '/api/resume/direction': {
       requireVersion(input.version)
-      const { selectedRole } = input
+      const {
+        selectedRole = active.selectedRole,
+        selectedEducation = active.profile.selectedEducation,
+        city = '',
+      } = input
       assertInput(selectedRole === '' || roleOptions.includes(selectedRole), '请选择列表中的职业方向。')
+      assertInput(
+        selectedEducation === '' || educationOptions.includes(selectedEducation),
+        '请选择列表中的学历。',
+      )
+      assertInput(typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city), '城市名称无效。')
+      assertInput(!windowBusy, '请等待专用窗口操作完成。')
       assertInput(!resumeBusy && !pilot.locked, '请先完成简历解析、搜岗和附件检查。')
       assertInput(!records.some((r) => r.status === 'pending'), '请等待当前投递结束。')
       const { filename, data, text } = active
-      const next = makeResume({ filename, data, text }, selectedRole)
-      save('resume.json', { filename, base64: data.toString('base64'), selectedRole })
-      pilot.clearResults()
+      const roleChanged = selectedRole !== active.selectedRole
+      const next = makeResume({ filename, data, text }, selectedRole, selectedEducation)
+      save('resume.json', { filename, base64: data.toString('base64'), selectedRole, selectedEducation })
+      if (roleChanged) {
+        pilot.clearResults()
+        void portalWindow.close().catch(() => {})
+      }
       active = next
-      void portalWindow.close().catch(() => {})
-      return state()
+      return state(roleChanged ? '' : city)
     }
     case '/api/boss': {
       requireVersion(input.version)

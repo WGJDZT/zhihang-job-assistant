@@ -208,8 +208,23 @@ function App() {
     const s = f ? await api('resume', f) : await api('resume/remove', { version: resume.version })
     replaceResumeState(s)
   }
-  async function changeDirection(selectedRole) {
-    const s = await api('resume/direction', { version: resume.version, selectedRole })
+  async function changeDirection(selectedRole, selectedEducation) {
+    const previousRole = p.roleSource === '手动指定' ? p.role : ''
+    const s = await api('resume/direction', {
+      version: resume.version,
+      selectedRole,
+      selectedEducation,
+      city: city === '远程' ? '' : city,
+    })
+    if (selectedRole === previousRole) {
+      searcher.reset(true)
+      setSelected([])
+      setState(s)
+      close()
+      const degree = s.resume.profile.education
+      notice(degree ? '已按' + degree + '重新评分' : '已恢复自动识别，学历待核实')
+      return
+    }
     replaceResumeState(s, true)
   }
   function replaceResumeState(s, sameFile = false) {
@@ -245,7 +260,7 @@ function App() {
     return (
       <div className="loading" role="alert">
         <img alt="" src="/mark.svg" />
-        <p>简历或推荐方向已在其他窗口更新，请重新载入后再选岗位。</p>
+        <p>简历、学历或推荐方向已在其他窗口更新，请重新载入后再选岗位。</p>
         <button className="secondary" onClick={() => window.location.reload()}>
           载入当前简历
         </button>

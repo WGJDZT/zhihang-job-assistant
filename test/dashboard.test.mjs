@@ -123,8 +123,17 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
   const embedded = {
     filename: '嵌入式示例.txt',
     roleOptions: ['嵌入式工程师', '数据分析师'],
+    educationOptions: ['高中', '大专', '本科', '硕士', '博士'],
     version: 'embedded-demo',
-    profile: { role: '嵌入式工程师', skills: ['STM32', 'RTOS'], keywords: ['嵌入式', '单片机'] },
+    profile: {
+      role: '嵌入式工程师',
+      skills: ['STM32', 'RTOS'],
+      keywords: ['嵌入式', '单片机'],
+      detectedEducation: '硕士',
+      education: '硕士',
+      educationSource: '教育经历',
+      graduated: false,
+    },
     bossKeywords: ['嵌入式', '单片机', '固件开发'],
   }
   const firmware = {
@@ -155,14 +164,30 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
     if (p === '/companies/sources.json') return r.fulfill({ json: {} })
     if (p === '/api/state') return r.fulfill({ json: state })
     if (p === '/api/resume/direction') {
-      const { version, selectedRole } = r.request().postDataJSON()
-      assert.equal(version, embedded.version)
+      const { version, selectedRole, selectedEducation } = r.request().postDataJSON()
+      assert.equal(version, state.resume.version)
+      assert.equal(selectedEducation, '本科')
+      if (!selectedRole) {
+        state.resume = {
+          ...embedded,
+          version: 'degree-demo',
+          profile: {
+            ...embedded.profile,
+            selectedEducation,
+            education: selectedEducation,
+            educationSource: '手动指定',
+            graduated: null,
+          },
+        }
+        return r.fulfill({ json: state })
+      }
+      assert.equal(version, 'degree-demo')
       assert.equal(selectedRole, '数据分析师')
       state.resume = {
         ...embedded,
         version: 'manual-demo',
         profile: {
-          ...embedded.profile,
+          ...state.resume.profile,
           role: selectedRole,
           roleSource: '手动指定',
           keywords: ['数据分析'],
@@ -466,7 +491,30 @@ test('网页验收：换简历、方向筛选、核对重复公司、原站申�
   await click('我的收藏')
   assert.deepEqual(await titles.allTextContents(), [jobs[0].title])
   await click('岗位推荐')
+  const beforeEducation = [searches, actions.length]
+  await page.locator('footer input').check()
+  const degree = page.getByLabel('学历', { exact: true })
+  const degreeButton = page.getByRole('button', { name: '核对学历' })
+  assert.match(await degreeButton.innerText(), /硕士在读/)
+  await degreeButton.click()
+  assert.equal(await degree.inputValue(), '')
+  assert.ok(await page.getByRole('button', { name: '更新推荐' }).isDisabled())
+  await degree.selectOption('本科')
+  for (const width of [320, 390, 768, 1200]) {
+    await page.setViewportSize({ width, height: 830 })
+    assert.ok(
+      await page.locator('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      '学历弹窗溢出 ' + width,
+    )
+  }
+  await click('更新推荐')
+  await page.getByRole('dialog').waitFor({ state: 'hidden' })
+  assert.match(await degreeButton.innerText(), /本科/)
+  assert.equal(await page.locator('.picked').count(), 0)
+  assert.deepEqual([searches, actions.length], beforeEducation)
   await click(embedded.filename)
+  assert.equal(await degree.inputValue(), '本科')
+  assert.ok((await degree.locator('option').first().innerText()).includes('硕士'))
   await page.getByLabel('推荐方向', { exact: true }).selectOption('数据分析师')
   const updated = page.waitForResponse(origin + '/api/boss/control')
   await click('更新推荐')

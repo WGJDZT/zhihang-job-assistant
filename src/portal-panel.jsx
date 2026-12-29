@@ -43,11 +43,12 @@ export function usePublicSearch({ setState, notice, resetScope, session }) {
       window.removeEventListener('focus', checkWindow)
     }
   }, [session, working, setState])
-  function reset() {
+  function reset(keepResults = false) {
     generation.current++
     setProgress(null)
     setStopping(false)
-    setStatus(null)
+    if (!keepResults) setStatus(null)
+    else if (progress) setStatus((old) => old && { ...old, stopped: true })
     setWorking('')
   }
   function stop() {

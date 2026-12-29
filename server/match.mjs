@@ -1,3 +1,4 @@
+import { educationInfo } from './education.mjs'
 import {
   embeddedRole,
   embeddedTitle,
@@ -332,8 +333,8 @@ const degrees = [
   ['高中', /高中|中专|职高/],
 ]
 const degreeOf = (text) => degrees.find(([, pattern]) => pattern.test(text))?.[0] || ''
-// A candidate's profile uses the highest identified degree. A role open to
-// several degrees (e.g. 本科 / 硕士) uses the lowest accepted level.
+// Job requirements use the lowest accepted level. The candidate's own
+// qualifications are identified separately, with educational context.
 const minimumDegree = (text) => degrees.findLast(([, pattern]) => pattern.test(text))?.[0] || ''
 const degreeRank = (name) =>
   name ? degrees.length - degrees.findIndex(([degree]) => degree === name) : 0
@@ -386,49 +387,6 @@ function findName(lines, filename) {
     .map((s) => compact(s.split(/[|｜\t]/)[0]))
     .filter(nameLike)
   return header.find((s) => fileParts.includes(s)) || header[0] || fileParts.find(nameLike) || ''
-}
-
-function educationInfo(lines, now) {
-  const education = degreeOf(lines.join('\n'))
-  const schools = lines
-    .map((line, i) => {
-      const school = line
-        .replace(/(?:毕业院校|就读院校|院校|学校|毕业于|教育背景|毕业学校|大学名称)\s*:?\s*/g, ' ')
-        .match(/[\u4e00-\u9fa5]{2,20}?(?:大学|学院|高等专科学校|职业技术学校)/)?.[0]
-      return school && { school, line, i }
-    })
-    .filter(Boolean)
-  const row = schools.find((s) => degreeOf(s.line) === education) || schools[0]
-  const labeled = explicit(
-    lines,
-    /(?:所学专业|主修专业|专业名称|专业)\s*:\s*([\u4e00-\u9fa5A-Za-z]{2,25})/,
-  )
-  let major = labeled || ''
-  if (!major && row) {
-    const remainder = row.line.split(row.school)[1]
-    const token = remainder
-      .replace(/(?:本科|硕士|博士|学士|专科|研究生|大专)(?:学位)?|专业|[|/,:]/g, ' ')
-      .trim()
-      .split(/\s+/)[0]
-    if (/^[\u4e00-\u9fa5A-Za-z]{2,24}$/.test(token)) major = token
-    else if (
-      /^[\u4e00-\u9fa5]{2,20}(工程|科学|技术|管理|学|设计|专业)$/.test(lines[row.i + 1] || '')
-    )
-      major = lines[row.i + 1].replace(/专业$/, '')
-  }
-  const educationDate =
-    row?.line.match(
-      /(?:19|20)\d\d[./年-]\d{1,2}月?\s*(?:~|至|—|–|--?|到)\s*((?:19|20)\d\d)[./年-](\d{1,2})/,
-    ) ||
-    lines.join('\n').match(/(?:预计毕业|毕业时间|毕业日期)\s*:?\s*((?:19|20)\d\d)[./年-](\d{1,2})/)
-  const graduationYear =
-    Number(educationDate?.[1] || explicit(lines, /((?:19|20)\d\d)\s*届/)) || null
-  const graduated = educationDate
-    ? now.getFullYear() * 12 + now.getMonth() >= graduationYear * 12 + Number(educationDate[2]) - 1
-    : row && /在读|至今/.test(row.line)
-      ? false
-      : null
-  return { education, school: row?.school || '', major, graduationYear, graduated }
 }
 
 // Union overlapping date intervals. Skip education, project and publication
@@ -495,7 +453,13 @@ function intentText(lines) {
   return ''
 }
 
-export function analyzeResume(text, filename = '', now = new Date(), selectedRole = '') {
+export function analyzeResume(
+  text,
+  filename = '',
+  now = new Date(),
+  selectedRole = '',
+  selectedEducation = '',
+) {
   const source = clean(text)
   const lines = source
     .split(/[\r\n]+/)
@@ -545,7 +509,7 @@ export function analyzeResume(text, filename = '', now = new Date(), selectedRol
   return {
     name: findName(lines, filename),
     city: findCity(lines),
-    ...educationInfo(lines, now),
+    ...educationInfo(lines, now, selectedEducation),
     role: field?.role || '',
     detectedRole: detected?.role || '',
     roleSource: override
@@ -808,11 +772,15 @@ export function matchJob(profile, job) {
             ? 10
             : Math.floor((6 * years) / neededYears)
   const degree = degreeOf(profile.education || '')
+  const inProgress =
+    required && degree === required && profile.graduated === false &&
+    !studentsOnly && !batches.length && !acceptsGraduates &&
+    !/实习|在读|校招|应届/.test([title, job.type, job.experience, job.education].join(' '))
   const eduScore = openDegree
     ? 10
     : !required
       ? 6
-      : !degree
+      : !degree || inProgress
         ? 5
         : degreeRank(degree) >= degreeRank(required)
           ? 10
@@ -837,7 +805,10 @@ export function matchJob(profile, job) {
   const gaps = []
   const blockers = []
   const cautions = []
-  if (required && eduScore < 10) {
+  if (inProgress) {
+    cautions.push('毕业要求待核实')
+    gaps.push('简历为' + degree + '在读，请核对岗位是否要求已毕业')
+  } else if (required && eduScore < 10) {
     gaps.push('岗位要求' + required + (degree ? '，简历为' + degree : '，简历学历待核实'))
     if (degree) {
       blockers.push('需' + required + '学历')

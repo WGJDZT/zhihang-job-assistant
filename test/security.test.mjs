@@ -270,6 +270,7 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
       {
         id: 'sec-test-job',
         title: '安全测试岗',
+        education: '硕士及以上',
         company: '示例安全',
         url: 'https://www.zhipin.com/job_detail/sec_test_1.html',
         listUrl: 'file:///C:/Windows/win.ini',
@@ -377,13 +378,16 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
       'x-zhihang-token': csrf,
       'x-filename': encodeURIComponent('demo.txt'),
     },
-    body: Buffer.from('AI 应用工程师 Python SQL 项目经验'),
+    body: Buffer.from('AI 应用工程师 Python SQL 项目经验\n教育经历\n示例学院 工学硕士'),
   })
   assert.equal(uploadRes.status, 200)
   const uploadedState = await uploadRes.json()
   const secJob = uploadedState.jobs.find((j) => j.id === 'sec-test-job')
   assert.ok(secJob)
   assert.equal(secJob.listUrl, undefined)
+  assert.equal(uploadedState.resume.profile.education, '硕士')
+  assert.ok(uploadedState.resume.educationOptions.includes('本科'))
+  assert.deepEqual(secJob.blockers, [])
 
   const version = uploadedState.resume.version
   assert.equal(uploadedState.portalWindow, null)
@@ -405,6 +409,47 @@ test('server/index.mjs 强制会话与 CSRF 认证、阻止任意文件加载、
     })
     assert.equal(result.status, 400)
   }
+
+  // Only the active file may be corrected. The original data and selected
+  // direction survive a degree override and the return to auto-detection.
+  const update = async (fields, status = 200) => {
+    const res = await fetch(base + '/api/resume/direction', {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify(fields),
+    })
+    assert.equal(res.status, status)
+    return res.json()
+  }
+  const original = JSON.parse(readFileSync(join(priv, 'resume.json'), 'utf8'))
+  await update({ version, selectedEducation: '硕士优先' }, 400)
+  const fixed = await update({ version, selectedEducation: '本科' })
+  assert.equal(fixed.resume.profile.education, '本科')
+  assert.equal(fixed.resume.profile.detectedEducation, '硕士')
+  assert.equal(fixed.resume.profile.educationSource, '手动指定')
+  assert.notEqual(fixed.resume.version, version)
+  assert.deepEqual(fixed.resume.bossKeywords, uploadedState.resume.bossKeywords)
+  assert.deepEqual(fixed.jobs.find((j) => j.id === secJob.id).blockers, ['需硕士学历'])
+  const saved = JSON.parse(readFileSync(join(priv, 'resume.json'), 'utf8'))
+  assert.equal(saved.selectedEducation, '本科')
+  assert.equal(saved.base64, original.base64)
+  await update({ version, selectedEducation: '博士' }, 400)
+  const changed = await update({ version: fixed.resume.version, selectedRole: '数据分析师' })
+  assert.equal(changed.resume.profile.education, '本科')
+  const restored = await update({ version: changed.resume.version, selectedEducation: '' })
+  assert.equal(restored.resume.profile.role, '数据分析师')
+  assert.equal(restored.resume.profile.education, '硕士')
+  assert.deepEqual(restored.jobs.find((j) => j.id === secJob.id).blockers, [])
+  const next = await fetch(base + '/api/resume', {
+    method: 'POST',
+    headers: { ...apiHeaders, 'x-filename': 'next.txt' },
+    body: Buffer.from(
+      '教育背景\n示例大学 自动化 本科\n项目经历\n通信系统采用 SPI Master/Slave 模式',
+    ),
+  }).then((res) => res.json())
+  assert.equal(next.resume.profile.education, '本科')
+  assert.equal(next.resume.profile.selectedEducation, '')
+  assert.notEqual(next.resume.profile.roleSource, '手动指定')
 
   // Malformed URI filename & malformed JSON return 400 (not 500).
   const badNameRes = await fetch(base + '/api/resume', {

@@ -128,7 +128,8 @@ export function Empty({ title, detail, action, button, icon: Icon = SearchX }) {
     </div>
   )
 }
-export function Metadata({ profile: p }) {
+export function Metadata({ profile: p, checkEducation }) {
+  const education = p.education && p.education + (p.graduated === false ? '在读' : '')
   return (
     <div className="meta">
       {p.role && (
@@ -143,10 +144,20 @@ export function Metadata({ profile: p }) {
           {p.city}
         </span>
       )}
-      {p.education && (
-        <span>
-          <GraduationCap />
-          {p.education}
+      {(education || checkEducation) && (
+        <span title={p.educationSource ? '学历依据 · ' + p.educationSource : undefined}>
+          {checkEducation ? (
+            <button className="degree-link" onClick={checkEducation} aria-label="核对学历">
+              <GraduationCap />
+              {education || '学历待核对'}
+              {education && <small>核对</small>}
+            </button>
+          ) : (
+            <>
+              <GraduationCap />
+              {education}
+            </>
+          )}
         </span>
       )}
     </div>
@@ -177,7 +188,7 @@ export function Banner({ resume, open, upload }) {
               更换简历
             </button>
           </div>
-          <Metadata profile={p} />
+          <Metadata profile={p} checkEducation={resume.educationOptions?.length ? open : null} />
           <div className="skills">
             {p.skills.slice(0, 5).map((k) => (
               <span key={k}>{k}</span>
@@ -204,19 +215,50 @@ export function Banner({ resume, open, upload }) {
 export function Profile({ resume, close, upload, remove, changeDirection }) {
   const p = resume.profile
   const [ask, setAsk] = useState(false)
-  const original = p.roleSource === '手动指定' ? p.role : ''
-  const [selectedRole, setSelectedRole] = useState(original)
+  const originalRole = p.roleSource === '手动指定' ? p.role : ''
+  const originalEducation = p.selectedEducation || ''
+  const [selectedRole, setSelectedRole] = useState(originalRole)
+  const [selectedEducation, setSelectedEducation] = useState(originalEducation)
+  const roleChanged = selectedRole !== originalRole
+  const changed = roleChanged || selectedEducation !== originalEducation
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  async function updateRole() {
+  async function updateProfile() {
     setSaving(true)
     setError('')
     try {
-      await changeDirection(selectedRole)
+      await changeDirection(selectedRole, selectedEducation)
     } catch (e) {
       setError(e.message)
       setSaving(false)
     }
+  }
+  function setting(id, label, options, detected, source, value, change) {
+    if (!options?.length) return null
+    return (
+      <div className="profile-field">
+        <label htmlFor={id}>{label}</label>
+        <small id={id + '-basis'}>{value ? '手动指定' : source || '自动识别'}</small>
+        <select
+          id={id}
+          aria-describedby={id + '-basis'}
+          value={value}
+          disabled={saving}
+          onChange={(e) => {
+            change(e.target.value)
+            setError('')
+            setAsk(false)
+          }}
+        >
+          <option value="">自动识别 · {detected || '暂未识别'}</option>
+          {options.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+    )
   }
   return (
     <Modal title="简历解析" close={close} locked={saving}>
@@ -239,41 +281,40 @@ export function Profile({ resume, close, upload, remove, changeDirection }) {
             .filter(Boolean)
             .join(' · ')}
         </p>
-        {resume.roleOptions?.length > 0 && (
+        {(resume.roleOptions?.length > 0 || resume.educationOptions?.length > 0) && (
           <div className="role-setting">
-            <label htmlFor="job-direction">推荐方向</label>
-            <div>
-              <select
-                id="job-direction"
-                value={selectedRole}
-                disabled={saving}
-                onChange={(e) => {
-                  setSelectedRole(e.target.value)
-                  setError('')
-                  setAsk(false)
-                }}
-              >
-                <option value="">自动识别 · {p.detectedRole || '暂未识别'}</option>
-                {resume.roleOptions.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-              <button
-                className="secondary"
-                onClick={updateRole}
-                disabled={saving || selectedRole === original}
-              >
+            <div className="profile-fields">
+              {setting(
+                'job-direction',
+                '推荐方向',
+                resume.roleOptions,
+                p.detectedRole,
+                !originalRole && p.roleSource,
+                selectedRole,
+                setSelectedRole,
+              )}
+              {setting(
+                'job-education',
+                '学历',
+                resume.educationOptions,
+                p.detectedEducation,
+                !originalEducation && p.educationSource,
+                selectedEducation,
+                setSelectedEducation,
+              )}
+            </div>
+            <div className="profile-actions">
+              <small>
+                {roleChanged
+                  ? '更新后会清空勾选并按新方向重新搜岗。'
+                  : changed
+                    ? '更新后会清空勾选并在本机重新评分。'
+                    : '如识别有误，可手动调整。设置仅对当前简历生效，原文件不变。'}
+              </small>
+              <button className="secondary" onClick={updateProfile} disabled={saving || !changed}>
                 {saving ? '更新中…' : '更新推荐'}
               </button>
             </div>
-            <small>
-              {selectedRole === original
-                ? (p.roleSource ? '当前依据 · ' + p.roleSource + '。' : '') +
-                  '可手动调整，更换简历后恢复自动识别。'
-                : '会清空当前勾选并重新搜岗。简历原件、收藏和投递记录不变。'}
-            </small>
             {error && (
               <p className="error" role="alert">
                 {error}
