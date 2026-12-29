@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "职航 · BOSS 岗位同步",
+  "version": "1.0.0",
+  "description": "从职航打开 BOSS 职位列表，逐页同步可见岗位，遇到登录或验证要求时暂停。",
+  "minimum_chrome_version": "106",
+  "permissions": ["storage"],
+  "host_permissions": ["https://www.zhipin.com/*", "https://login.zhipin.com/*"],
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [
+    {
+      "matches": ["http://127.0.0.1/*"],
+      "include_globs": ["http://127.0.0.1:4318/*"],
+      "js": ["dashboard.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.zhipin.com/web/geek/job*", "https://www.zhipin.com/c*"],
+      "js": ["list.js", "receiver.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

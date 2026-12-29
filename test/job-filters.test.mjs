@@ -71,3 +71,15 @@ test('异常偏好自动还原，避免打开后所有岗位消失', () => {
   )
   assert.deepEqual(cleanPrefs(null), standard)
 })
+
+test('游客筛选岗位学历，区分不限制学历、未注明和最低接受学历', () => {
+  const testDegree = (degree, education) => preferenceTest(cleanPrefs({ degree }))({ education })
+  assert.ok(testDegree('本科', '本科及以上，硕士优先'))
+  assert.ok(!testDegree('本科', '硕士'))
+  assert.ok(testDegree('未注明', ''))
+  assert.ok(testDegree('学历不限', '不限'))
+  assert.ok(!testDegree('学历不限', '未注明'))
+  assert.ok(testDegree('大专', '专科及以上'))
+  assert.ok(testDegree('博士', '博士研究生'))
+  assert.ok(testDegree('', '硕士'))
+})

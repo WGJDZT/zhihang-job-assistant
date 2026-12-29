@@ -27,6 +27,8 @@ import { createBossLibrary } from './boss-library.mjs'
 import { expandKeywords, searchTerms } from './expand-keywords.mjs'
 import {
   atomicWritePrivate,
+  browserBinary,
+  browserPreference,
   createLaunchGuard,
   ensurePrivateDir,
   safeEqual,
@@ -346,6 +348,7 @@ function record(job, status, note = '', details = {}) {
   return saveRecord(rec)
 }
 function notifyTabs(rec) {
+  pilot.finishBrowser()
   pilot.changed([], true)
   return rec
 }
@@ -464,7 +467,9 @@ async function api(req, path, params) {
       (
         await readBody(
           req,
-          ['/api/boss/control', '/api/boss/import'].includes(path) ? 2 * 1024 * 1024 : 65536,
+          ['/api/boss/control', '/api/boss/import', '/api/boss/browser'].includes(path)
+            ? 2 * 1024 * 1024
+            : 65536,
         )
       ).toString('utf8') || '{}',
     )
@@ -473,6 +478,26 @@ async function api(req, path, params) {
     throw new InputError('请求格式无效。')
   }
   switch (path) {
+    case '/api/boss/browser': {
+      if (input?.action === 'location') {
+        return {
+          folder: join(root, 'extension'),
+          browser: browserPreference(priv),
+          options: process.platform === 'win32' ? ['edge', 'chrome'].filter((id) => browserBinary(id)) : [],
+        }
+      }
+      if (input?.action === 'preference') {
+        const value = input.browser
+        assertInput(value === 'default' || browserBinary(value), '未找到所选浏览器。')
+        save('browser.json', value)
+        return { browser: value }
+      }
+      requireVersion(input?.version)
+      assertInput(!resumeBusy && !records.some((r) => r.status === 'pending'), '请等待简历解析和投递结束。')
+      const result = pilot.browserCommand(input)
+      if (result.jobs) result.jobs = localJobs('', result.jobs)
+      return result
+    }
     case '/api/boss/control':
       return pilot.command(input)
     case '/api/search':
@@ -499,6 +524,7 @@ async function api(req, path, params) {
       const roleChanged = selectedRole !== active.selectedRole
       const next = makeResume({ filename, data, text }, selectedRole, selectedEducation)
       save('resume.json', { filename, base64: data.toString('base64'), selectedRole, selectedEducation })
+      pilot.finishBrowser()
       if (roleChanged) {
         pilot.clearResults()
         void portalWindow.close().catch(() => {})
@@ -517,6 +543,7 @@ async function api(req, path, params) {
       assertInput(!pilot.locked, '请先完成或停止当前的 BOSS 任务。')
       const job = importBoss(input)
       storeBossJobs([job])
+      pilot.finishBrowser()
       return { id: job.id, jobs: localJobs() }
     }
     case '/api/pin': {

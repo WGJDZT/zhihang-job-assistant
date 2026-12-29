@@ -1,0 +1,92 @@
+.browser-choice {
+  color: #365d8a;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 3px 0;
+}
+.browser-choice.connected {
+  color: #007d75;
+}
+.browser-choice:hover {
+  text-decoration: underline;
+}
+.browser-choice svg {
+  width: 14px;
+  height: 14px;
+}
+.pilot .pilot-title {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.browser-setup p {
+  font-size: 14px;
+  line-height: 1.7;
+  color: #4a607b;
+}
+.browser-setup h3 {
+  font-size: 14px;
+  margin: 16px 0 6px;
+}
+.browser-launch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0;
+  gap: 6px;
+  font-size: 14px;
+}
+.browser-launch select {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid #cdd9e7;
+  border-radius: 7px;
+  color: #1c416a;
+  background: white;
+}
+.browser-path {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  justify-content: space-between;
+  color: #285aa1;
+  border-radius: 7px;
+  padding: 9px 12px;
+  background: #eff5ff;
+  width: 100%;
+  gap: 10px;
+}
+.browser-path code {
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-size: 13px;
+}
+.browser-path svg {
+  flex: none;
+  width: 15px;
+}
+.browser-ready,
+.browser-setup .browser-privacy {
+  border-radius: 9px;
+  margin: 16px 0 6px;
+  padding: 10px 12px;
+  font-size: 13px;
+  background: #f1f5f9;
+}
+.browser-ready {
+  background: #e3f7f2;
+  color: #007369;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.browser-ready svg {
+  width: 18px;
+}
+.browser-setup p[role='status'] {
+  color: #255a9a;
+  font-size: 13px;
+}

@@ -1,8 +1,7 @@
 import { BossWindow, Pause } from './boss-window.mjs'
 import { assertInput, InputError } from './resume.mjs'
 import { bossSearchUrl } from './boss.mjs'
-import { searchTerms } from './expand-keywords.mjs'
-import { defaults, moreCities, preferred, searchPlan } from '../shared/search-plan.mjs'
+import { BrowserRun, searchConfig } from './browser-run.mjs'
 import { readProgress, toProgress } from './search-progress.mjs'
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -37,6 +36,8 @@ export class BossPilot {
     this.checkpointError = false
     this.searched = false
     this.imported = false
+    this.browserRun = null
+    this.browserSearch = false
     this.searchStats = null
     this.loggedIn = false
     this.watch = new Map()
@@ -85,6 +86,7 @@ export class BossPilot {
       checkpointError: this.checkpointError,
       searched: this.searched,
       imported: this.imported,
+      browserSearch: this.browserSearch,
       searchStats: this.searchStats && { ...this.searchStats },
       watchIds: [...this.watch.keys()],
       nextCheck: this.nextCheck,
@@ -125,6 +127,8 @@ export class BossPilot {
     this.nextCheck = 0
   }
   clearResults() {
+    this.browserRun = null
+    this.browserSearch = false
     this.saveProgress(null)
     this.results.clear()
     this.newIds.clear()
@@ -132,17 +136,70 @@ export class BossPilot {
     this.imported = false
     this.searchStats = null
   }
-  importListings(jobs) {
+  assertReplaceable() {
     const interrupted =
-      this.phase === 'paused' && this.reason === 'blank' && this.task?.operation === 'search'
+      this.phase === 'paused' &&
+      this.reason === 'blank' &&
+      ['search', 'login'].includes(this.task?.operation)
     assertInput(
       !this.locked || (interrupted && !this.running && !this.watch.size),
       '请先完成或停止当前 BOSS 任务。',
     )
+  }
+  finishBrowser(stopped = true) {
+    const current = this.browserRun
+    if (!current) return
+    this.browserRun = null
+    if (!stopped && current.last) current.stats.completed = current.last.index + 1
+    this.setPhase(
+      this.window.open ? 'idle' : 'offline',
+      (stopped ? '浏览器同步已停止' : '浏览器同步完成') +
+        '，本次共 ' +
+        this.results.size +
+        ' 个不同岗位。',
+    )
+  }
+  browserCommand(input) {
+    const resume = this.getResume()
+    assertInput(resume && resume.version === input.version, '简历已更换，请刷新后重试。')
+    if (input.action === 'start') {
+      this.assertReplaceable()
+      const current = new BrowserRun(resume, input)
+      this.task = null
+      this.clearResults()
+      this.browserRun = current
+      this.browserSearch = true
+      this.searchStats = current.stats
+      this.setPhase(this.window.open ? 'idle' : 'offline', '将在日常浏览器中搜索当前职位词。')
+      return {
+        run: current.run,
+        plan: current.plan,
+        maxPages: current.stats.maxPages,
+        pilot: this.status(),
+      }
+    }
+    const current = this.browserRun
+    assertInput(
+      current && !this.locked && current.run === input.run && current.version === resume.version,
+      '本轮浏览器同步已结束或被替换，请重新搜索。',
+    )
+    if (input.action === 'finish') {
+      this.finishBrowser(input.stopped === true)
+      return { pilot: this.status() }
+    }
+    assertInput(input.action === 'page', '不支持的浏览器同步操作。')
+    const pageIds = current.page(input, this)
+    this.note = '已从日常浏览器同步 ' + this.results.size + ' 个不同岗位。'
+    return { pilot: this.status(), jobs: pageIds.map((id) => this.lookup(id)) }
+  }
+  importListings(jobs) {
+    this.assertReplaceable()
     const added = jobs.filter((job) => !this.lookup(job.id)).map((job) => job.id)
     this.saveJobs(jobs)
     // Only replace the displayed round after the library write succeeds.
     this.task = null
+    this.browserRun = null
+    this.browserSearch = false
     this.results = new Set(jobs.map((j) => j.id))
     this.newIds = new Set(added)
     this.searchStats = null
@@ -181,6 +238,7 @@ export class BossPilot {
     }
   }
   start(operation, items, extras = {}) {
+    this.finishBrowser()
     this.task = { operation, items, cursor: 0, version: this.getResume().version, ...extras }
     this.execute()
   }
@@ -192,6 +250,7 @@ export class BossPilot {
     }
     if (action === 'pause' || action === 'stop') {
       if (action === 'stop') {
+        this.finishBrowser()
         this.resetWatch()
         if (this.task?.operation === 'search') this.saveProgress(null)
       }
@@ -218,6 +277,7 @@ export class BossPilot {
     }
     assertInput(!this.running, '当前操作仍在进行。')
     if (action === 'disconnect') {
+      this.finishBrowser()
       if (this.task?.operation === 'search') this.saveProgress(null)
       this.task = null
       this.resetWatch()
@@ -246,6 +306,8 @@ export class BossPilot {
     if (action === 'recover-search') {
       const data = readProgress(this.checkpoint, resume)
       assertInput(this.saved && data, '没有与当前简历相符的搜索进度，请重新搜岗。')
+      this.finishBrowser()
+      this.browserSearch = false
       this.results = new Set(data.ids.filter((id) => this.lookup(id)))
       this.newIds = new Set(data.newIds.filter((id) => this.results.has(id)))
       this.searched = true
@@ -259,39 +321,10 @@ export class BossPilot {
       return this.status()
     }
     if (action === 'connect' || action === 'search' || action === 'sync') {
-      const city = input.city ?? preferred
-      assertInput(
-        typeof city === 'string' && /^[\p{Script=Han}]{0,10}$/u.test(city),
-        '请选择城市。',
-      )
-      const sync = action === 'sync'
-      const maxPages = sync ? 1 : (input.maxPages ?? defaults.maxPages)
-      assertInput(
-        Number.isInteger(maxPages) && maxPages >= 1 && maxPages <= 10,
-        '每组搜索页数应在 1 到 10 页之间。',
-      )
-      const extraCities = input.extraCities ?? defaults.extraCities
-      assertInput(
-        Array.isArray(extraCities) && extraCities.every((c) => moreCities.includes(c)),
-        '请选择支持的扩展城市。',
-      )
-      const plan = sync
-        ? [{ sync: true, city: city === preferred ? '' : city }]
-        : searchPlan({ words: searchTerms(resume.profile, input), city, extraCities })
+      const { plan, stats } = searchConfig(resume.profile, input)
       if (action === 'sync') assertInput(this.window.open, '请先连接专用浏览器。')
-      assertInput(plan.length, '请在搜索框输入职位关键词。')
       this.clearResults()
-      this.searchStats = {
-        pages: 0,
-        added: 0,
-        duplicates: 0,
-        completed: 0,
-        groups: plan.length,
-        maxPages,
-        city: '',
-        keyword: '',
-        page: 0,
-      }
+      this.searchStats = stats
       this.start('search', plan)
     } else {
       const { ids, confirm } = input

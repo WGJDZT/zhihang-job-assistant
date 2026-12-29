@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { SlidersHorizontal, RotateCcw, X } from 'lucide-react'
 import { Modal } from './ui'
-import { standard, cleanPrefs, levels, scores, kinds, floors } from './job-filters.js'
+import { standard, cleanPrefs, levels, scores, kinds, floors, degrees } from './job-filters.js'
 import './job-filters.css'
 
 const storage = 'zhihang.job.preferences.v1'
@@ -40,7 +40,9 @@ export function JobFilters({
         <select
           value={prefs[key]}
           aria-label={mode === 'boss' && key === 'minimum' ? 'BOSS 最低匹配分' : label}
-          onChange={(e) => change({ ...prefs, [key]: Number(e.target.value) })}
+          onChange={(e) =>
+            change({ ...prefs, [key]: key === 'degree' ? e.target.value : Number(e.target.value) })
+          }
         >
           {options.map((val) => (
             <option key={val} value={val}>
@@ -62,6 +64,7 @@ export function JobFilters({
       {input('minimum', scores, '最低匹配分', (v) => (v ? v + ' 分' : '不限'))}
       {input('salary', floors, '月薪起点', (v) => (v ? v + 'K 以上' : '不限'))}
       {input('years', levels, '工作经验', (v) => (v < 0 ? '不限' : v ? v + ' 年' : '无经验'))}
+      {input('degree', degrees, '岗位学历', (v) => v || '全部')}
       <label className="jl-check">
         <input
           type="checkbox"

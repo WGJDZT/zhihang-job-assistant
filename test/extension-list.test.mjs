@@ -1,0 +1,184 @@
+import test, { before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright-core'
+import { readFileSync } from 'node:fs'
+
+const content = readFileSync(new URL('../extension/list.js', import.meta.url), 'utf8')
+let browser, page
+let body = ''
+const list = 'https://www.zhipin.com/web/geek/jobs?city=101280100&query=test'
+const guest = '<header><a href="/web/user/">登录 / 注册</a></header>'
+const signed = '<header><a href="/web/geek/chat">消息</a></header>'
+const next = '<button onclick="document.title+=1">下一页</button>'
+const card = (n, url = true) =>
+  '<li class="job-card-wrap"><div class="job-card-box">' +
+  (url
+    ? '<a class="job-name" href="/job_detail/trial_' +
+      n +
+      '.html?token=ignore#abc">嵌入式开发' +
+      n +
+      '</a>'
+    : '<span class="job-name">嵌入式开发' + n + '</span>') +
+  '<span class="job-salary">15-20K·13薪</span><div class="job-card-footer"><span class="boss-name">示例科技</span>' +
+  '<span class="company-location">广州·天河区</span></div>' +
+  '<ul class="tag-list"><li>本科</li><li>3-5年</li><li>STM32</li><li hidden>隐藏</li></ul></div></li>'
+const inspect = () => page.evaluate(() => globalThis.zhBossList.inspect())
+const advance = () => page.evaluate(() => globalThis.zhBossList.advance().state)
+async function render(html, url = list) {
+  body = html
+  await page.goto(url)
+}
+before(async () => {
+  browser = await chromium.launch({
+    channel: 'chrome',
+    headless: true,
+    args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
+  })
+  page = await browser.newPage({ offline: true, serviceWorkers: 'block' })
+  await page.addInitScript({ content })
+  await page.route('**/*', (route) =>
+    route.request().isNavigationRequest()
+      ? route.fulfill({ contentType: 'text/html; charset=utf-8', body })
+      : route.abort(),
+  )
+})
+after(async () => browser?.close())
+
+test('扩展只导出可见职位字段，游客提示不阻断读取或翻页', async () => {
+  await render(
+    guest +
+      '<aside><form class="login-form">扫码登录后查看更多</form></aside><ul class="job-list">' +
+      card(1) +
+      card(1) +
+      card(2, false) +
+      '</ul>' +
+      next,
+  )
+  const info = await inspect()
+  assert.equal(info.state, 'ready')
+  assert.equal(info.loggedIn, false)
+  assert.equal(info.items.length, 2)
+  assert.deepEqual(info.items[0], {
+    title: '嵌入式开发1',
+    company: '示例科技',
+    city: '广州',
+    description: 'STM32',
+    salary: '15-20K·13薪',
+    education: '本科',
+    experience: '3-5年',
+    url: 'https://www.zhipin.com/job_detail/trial_1.html',
+  })
+  assert.equal(info.items[1].url, '')
+  assert.equal(await advance(), 'advanced')
+  assert.equal(await page.title(), '1')
+})
+
+test('扩展按登录导航识别状态，过滤外链、歧义链接、隐藏和含联系方式的卡片', async () => {
+  await render(
+    signed +
+      '<ul>' +
+      card(1) +
+      '<li class="job-card-wrapper"><a href="https://m.zhipin.com/job_detail/trial_2.html?x=ignore">' +
+      '<div class="job-title"><span class="job-name">固件实习生</span><span class="job-area">深圳市南山区</span></div>' +
+      '<span class="salary">200-300元/天</span><div class="job-info">经验不限 大专及以上</div></a>' +
+      '<h3 class="company-name"><a href="/gongsi/demo">云谷电子</a></h3></li>' +
+      card(3).replace('/job_detail/', 'https://evil.test/job_detail/') +
+      card(4).replace('示例科技', 'somebody@example.org') +
+      card(5).replace(
+        'job-card-box">',
+        'job-card-box"><a href="/job_detail/other_9.html">其他</a>',
+      ) +
+      '<div hidden>' +
+      card(6) +
+      '</div><div style="filter:blur(2px)">' +
+      card(7) +
+      '</div>' +
+      '<div class="chat-wrap">' +
+      card(8) +
+      '</div><div class="job-detail-box">' +
+      card(9) +
+      '</div></ul>',
+  )
+  const result = await inspect()
+  assert.equal(result.loggedIn, true)
+  assert.equal(result.items.length, 2)
+  assert.equal(result.items[1].city, '深圳')
+  assert.equal(result.items[1].education, '大专及以上')
+  assert.equal(result.items[1].salary, '200-300元/天')
+  assert.equal(result.items[1].url, 'https://www.zhipin.com/job_detail/trial_2.html')
+  assert.doesNotMatch(JSON.stringify(result), /example.org|ignore|token|隐藏/)
+})
+
+test('扩展在点击前重新检查验证、登录门槛、限流和遮罩，拒绝访问非搜索页', async () => {
+  for (const [html, state] of [
+    ['<div role="dialog">请先登录后继续</div>', 'login'],
+    ['<div style="position:fixed;inset:0"><div class="login-box">扫码登录</div></div>', 'login'],
+    ['<div class="dialog-login">登录<div>请完成安全验证</div></div>', 'verify'],
+    ['<p class="notice">请求过于频繁</p>', 'limit'],
+    ['<div role="dialog">确认</div>', 'unknown'],
+  ]) {
+    await render(signed + card(1) + next)
+    assert.equal((await inspect()).state, 'ready')
+    await page.evaluate((html) => document.body.insertAdjacentHTML('beforeend', html), html)
+    assert.equal(await advance(), state)
+    assert.deepEqual(await inspect(), { state })
+    assert.equal(await page.title(), '')
+  }
+  for (const url of [
+    'https://www.zhipin.com/web/geek/chat',
+    'https://www.zhipin.com/web/geek/resume',
+    'https://www.zhipin.com.invalid/web/geek/jobs',
+    'http://www.zhipin.com/web/geek/jobs',
+  ]) {
+    await render(card(1) + next, url)
+    assert.equal((await inspect()).state, 'unknown')
+    assert.equal(await advance(), 'unknown')
+  }
+  await render(guest + '<div class="no-data">暂无符合条件的职位</div>' + card(1))
+  assert.deepEqual(await inspect(), { state: 'empty' })
+  await render(guest + '<div class="job-list-box"></div>')
+  assert.equal((await inspect()).state, 'loading')
+})
+
+test('扩展只允许唯一的下一页或加载更多，屏蔽沟通、详情、非原搜索和禁用按钮', async () => {
+  const inert =
+    '<div class="pagination"><button disabled>下一页</button><button class="next">立即沟通</button>' +
+    '<a href="/web/geek/chat">下一页</a><a href="?query=other">下一页</a><a href="https://example.org">下一页</a></div>' +
+    '<div class="job-detail-box">' +
+    next +
+    '</div>'
+  await render(card(1) + inert)
+  assert.equal(await advance(), 'end')
+  await render(card(1) + inert + next + next)
+  assert.equal(await advance(), 'unknown')
+  assert.equal(await page.title(), '')
+  await render(
+    card(1) +
+      inert +
+      '<div class="options-pages"><button onclick="document.title=1"><i class="ui-icon-arrow-right">›</i></button></div>',
+  )
+  assert.equal(await advance(), 'advanced')
+  assert.equal(await page.title(), '1')
+  await render(
+    card(1, false) + '<button onclick="document.title=2">加载更多职位</button>',
+    'https://www.zhipin.com/c101280100/',
+  )
+  assert.equal(await advance(), 'advanced')
+  assert.equal(await page.title(), '2')
+})
+
+test('扩展滚动无链接的职位列表，每次只返回最后 50 个去重结果', async () => {
+  await render(
+    '<style>.job-list-box{overflow:auto;height:60px}</style><div class="job-list-box"><ul>' +
+      Array.from({ length: 55 }, (_, i) => card(i, false)).join('') +
+      '</ul></div>',
+    'https://www.zhipin.com/web/geek/job',
+  )
+  const result = await inspect()
+  assert.equal(result.items.length, 50)
+  assert.equal(result.items[0].title, '嵌入式开发5')
+  assert.equal(result.items.at(-1).title, '嵌入式开发54')
+  assert.equal(await advance(), 'advanced')
+  assert.ok(await page.locator('.job-list-box').evaluate((el) => el.scrollTop > 0))
+  assert.equal(await advance(), 'end')
+})

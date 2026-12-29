@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import {
   atomicWritePrivate,
+  browserBinary,
+  browserPreference,
   digest,
   ensurePrivateDir,
   fingerprint,
@@ -180,12 +182,22 @@ async function openBrowser() {
     ? 'http://127.0.0.1:' + port + '/auth?token=' + encodeURIComponent(token)
     : 'http://127.0.0.1:' + port + '/'
   if (win) {
+    const selected = browserBinary(browserPreference(priv))
     const rundll = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'rundll32.exe')
-    spawn(rundll, ['url.dll,FileProtocolHandler', targetUrl], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    }).unref()
+    const opener = spawn(
+      selected || rundll,
+      selected ? [targetUrl] : ['url.dll,FileProtocolHandler', targetUrl],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    )
+    await new Promise((resolve, reject) => {
+      opener.once('error', () => reject(new Error('无法打开浏览器，请检查安装后重试。')))
+      opener.once('spawn', resolve)
+    })
+    opener.unref()
   }
 }
 

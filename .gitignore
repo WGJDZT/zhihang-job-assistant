@@ -15,6 +15,9 @@
 !/server/*.mjs
 !/shared/
 !/shared/*.mjs
+!/extension/
+!/extension/manifest.json
+!/extension/*.js
 !/src/
 !/src/*.jsx
 !/src/*.js

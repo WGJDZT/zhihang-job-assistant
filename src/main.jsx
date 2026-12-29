@@ -40,6 +40,7 @@ import {
 import { Batch, Settings as MailSettings, emptyMail } from './apply'
 import { BossSearch, isBoss } from './boss'
 import { usePilot, PilotBar, BossConfirm } from './automation'
+import { BrowserSetup, useBrowserSync } from './browser-sync'
 import { useScope } from './search-options'
 import { History } from './history'
 import { JobFilters, getPrefs, persistPrefs } from './job-filters.jsx'
@@ -107,7 +108,11 @@ function App() {
     ready = useRef(false)
   const resume = state?.resume,
     p = resume?.profile
-  const pilot = usePilot(state, setState, setSelected)
+  const browser = useBrowserSync(resume?.version, setState, notice)
+  const dedicated = usePilot(state, setState, setSelected, !!browser.overlay)
+  const pilot = browser.overlay
+    ? { ...dedicated, info: { ...dedicated.info, ...browser.overlay }, command: browser.command }
+    : dedicated
   const scope = useScope(resume, city, query)
   const [onlyLive, setOnlyLive] = useState(true)
   const [prefs, setPrefs] = useState(getPrefs)
@@ -138,22 +143,32 @@ function App() {
   }
   async function start(action) {
     try {
-      if (pilot.updating || pilot.info?.running || pilot.info?.phase === 'paused')
+      const useBrowser = browser.enabled && action === 'search'
+      const replaceBlank =
+        useBrowser &&
+        pilot.info?.reason === 'blank' &&
+        ['login', 'search'].includes(pilot.info?.operation)
+      if (
+        pilot.updating ||
+        pilot.info?.running ||
+        (pilot.info?.phase === 'paused' && !replaceBlank)
+      )
         return notice('请先完成或停止当前 BOSS 任务。')
       if (scope.error && action === 'search') return notice(scope.error)
+      const params =
+        action === 'recover-search'
+          ? {}
+          : {
+              city,
+              query: query.trim(),
+              ...scope.prefs,
+              keywords: scope.keywords,
+              customKeywords: scope.customKeywords,
+            }
       if (
-        await pilot.command(
-          action,
-          action === 'recover-search'
-            ? {}
-            : {
-                city,
-                query: query.trim(),
-                ...scope.prefs,
-                keywords: scope.keywords,
-                customKeywords: scope.customKeywords,
-              },
-        )
+        useBrowser
+          ? await browser.run({ ...params, version: resume.version })
+          : await pilot.command(action, params)
       ) {
         if (tab !== 0) setTab(0)
         setMode('boss')
@@ -249,14 +264,14 @@ function App() {
       if (s.pilot && s.resume.bossKeywords?.length) {
         setMode('boss')
         toggleLive(true)
-        pilot
-          .command('search', {
-            version: s.resume.version,
-            city: prefer,
-            ...scope.prefs,
-            ...scope.forResume(s.resume),
-          })
-          .catch((e) => notice(e.message))
+        const params = {
+          version: s.resume.version,
+          city: prefer,
+          ...scope.prefs,
+          ...scope.forResume(s.resume),
+        }
+        const action = browser.enabled ? browser.run(params) : dedicated.command('search', params)
+        action.catch((e) => notice(e.message))
       }
     } else notice('已移除简历')
   }
@@ -418,6 +433,7 @@ function App() {
   const bar = (
     <PilotBar
       pilot={pilot}
+      browser={browser}
       resume={resume}
       scope={scope}
       librarySize={jobs.filter(isBoss).length}
@@ -992,6 +1008,7 @@ function App() {
           }}
         />
       )}
+      {browser.help && <BrowserSetup browser={browser} />}
       {msg && (
         <div className="toast" role="status">
           {msg}

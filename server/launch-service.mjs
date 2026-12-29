@@ -9,10 +9,33 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 
 export const launchPath = '/api/launcher'
 export const digest = (text) => createHash('sha256').update(text).digest('hex')
+
+// A dashboard preference selects a known application, never a command or path.
+export function browserBinary(choice, env = process.env, exists = existsSync) {
+  if (choice !== 'edge' && choice !== 'chrome') return ''
+  const parts =
+    choice === 'edge'
+      ? ['Microsoft', 'Edge', 'Application', 'msedge.exe']
+      : ['Google', 'Chrome', 'Application', 'chrome.exe']
+  for (const base of [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]) {
+    if (!base || !isAbsolute(base)) continue
+    const path = join(base, ...parts)
+    if (exists(path)) return path
+  }
+  return ''
+}
+
+export function browserPreference(priv) {
+  try {
+    const value = JSON.parse(readFileSync(join(priv, 'browser.json'), 'utf8'))
+    if (value === 'edge' || value === 'chrome') return value
+  } catch {}
+  return 'default'
+}
 
 export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false
@@ -92,7 +115,11 @@ export function isSafeRemoteHttpsUrl(raw) {
       return false
     if (host.startsWith('[')) {
       const inner = host.slice(1, -1)
-      if (/^(?:fc|fd|fe[89ab]|::1$|::$|::ffff:(?:127\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.))/i.test(inner))
+      if (
+        /^(?:fc|fd|fe[89ab]|::1$|::$|::ffff:(?:127\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.))/i.test(
+          inner,
+        )
+      )
         return false
     }
     return true

@@ -2,6 +2,7 @@ export const standard = {
   minimum: 40,
   salary: 0,
   years: -1,
+  degree: '',
   kind: '',
   block: '',
   pending: false,
@@ -9,6 +10,17 @@ export const standard = {
 }
 export const floors = [0, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50]
 export const levels = [-1, 0, 1, 2, 3, 4, 5, 8, 10]
+export const degrees = ['', '学历不限', '高中及以下', '大专', '本科', '硕士', '博士', '未注明']
+function requiredDegree(value) {
+  const text = String(value || '')
+  if (/不限|无学历要求/.test(text)) return '学历不限'
+  if (/初中|高中|中专|中技|职高/.test(text)) return '高中及以下'
+  if (/大专|专科|高职/.test(text)) return '大专'
+  if (/本科|学士/.test(text)) return '本科'
+  if (/博士/.test(text) && !/硕士/.test(text)) return '博士'
+  if (/硕士|研究生/.test(text)) return '硕士'
+  return '未注明'
+}
 export const scores = [0, 40, 50, 60, 70, 75, 80, 85, 90, 95]
 export const kinds = ['', '排除实习和兼职', '仅实习', '仅校招或应届', '仅兼职']
 export function cleanPrefs(raw) {
@@ -17,6 +29,7 @@ export function cleanPrefs(raw) {
     minimum: scores,
     salary: floors,
     years: levels,
+    degree: degrees,
     kind: kinds,
   })) {
     if (choices.includes(raw?.[key])) prefs[key] = raw[key]
@@ -72,6 +85,7 @@ export function preferenceTest(prefs, hidden) {
   return (job, processed) => {
     if (prefs.pending && processed) return exclude('已有记录')
     if (prefs.hideBlocked && job.blockers?.length) return exclude('门槛不符')
+    if (prefs.degree && requiredDegree(job.education) !== prefs.degree) return exclude('岗位学历')
     if (prefs.salary && monthlySalary(job.salary) < prefs.salary) return exclude('薪资条件')
     if (prefs.years >= 0) {
       const min = minExperience(job.experience)

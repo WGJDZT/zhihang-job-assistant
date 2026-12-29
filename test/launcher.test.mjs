@@ -18,10 +18,43 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
-import { createLaunchGuard, launchPath } from '../server/launch-service.mjs'
+import {
+  browserBinary,
+  browserPreference,
+  createLaunchGuard,
+  launchPath,
+} from '../server/launch-service.mjs'
 
 const run = promisify(execFile)
 const headers = { 'x-zhihang': '1' }
+test('仅按职航本机偏好选择已安装的 Edge 或 Chrome，不接受任意路径和命令', (t) => {
+  const dir = fixture(t)
+  const set = (s) => writeFileSync(join(dir, 'browser.json'), JSON.stringify(s))
+  const env = { ProgramFiles: dir }
+  const exe = join(dir, 'Microsoft', 'Edge', 'Application', 'msedge.exe')
+  assert.equal(browserPreference(dir), 'default')
+  set('edge')
+  assert.equal(
+    browserBinary(browserPreference(dir), env, (file) => file === exe),
+    exe,
+  )
+  assert.equal(
+    browserBinary('chrome', env, () => true),
+    join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+  )
+  assert.equal(
+    browserBinary('edge', env, () => false),
+    '',
+  )
+  for (const invalid of [exe, 'edge --args', null, 'default', ['edge'], { id: 'chrome' }]) {
+    set(invalid)
+    assert.equal(browserPreference(dir), 'default')
+    assert.equal(
+      browserBinary(invalid, env, () => true),
+      '',
+    )
+  }
+})
 const request = (port, key, extra = {}) =>
   fetch('http://127.0.0.1:' + port + launchPath, {
     method: key ? 'POST' : 'GET',

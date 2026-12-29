@@ -23,10 +23,11 @@ import { api, Modal, Company } from './ui'
 import { ScopeButton, SearchStats } from './search-options'
 import { remainingJobs, reviewBatch } from './batch-review'
 import { bossSearchUrl } from '../server/boss.mjs'
+import { BrowserChoice } from './browser-sync'
 import './batch-review.css'
 
 const submitted = (r) => r.status !== 'failed' || r.needsReview
-export function usePilot(state, setState, setSelected) {
+export function usePilot(state, setState, setSelected, browserActive = false) {
   const [updating, setUpdating] = useState(false)
   const [fault, setFault] = useState('')
   const [outdatedVersion, setOutdatedVersion] = useState(null)
@@ -35,7 +36,7 @@ export function usePilot(state, setState, setSelected) {
   const info = state?.pilot
   const version = state?.resume?.version
   useEffect(() => {
-    if (!info) return
+    if (!info || browserActive) return
     if (revision.current === null) revision.current = info.revision
     let ended = false,
       snapshot = '',
@@ -111,7 +112,7 @@ export function usePilot(state, setState, setSelected) {
       ended = true
       clearTimeout(timer)
     }
-  }, [!!info, info?.running, info?.connected, version])
+  }, [!!info, info?.running, info?.connected, version, browserActive])
   async function command(action, params = {}) {
     if (updating) return false
     ++turn.current
@@ -149,16 +150,16 @@ function TaskControls({ pilot }) {
   const blank = info.reason === 'blank'
   const canRetry = !blank || ['search', 'login'].includes(info.operation)
   if (blank) resumeLabel = '重试打开'
-  if (info.reason === 'login') {
+  if (info.reason === 'login' && !info.browserActive) {
     if (info.operation === 'search') resumeLabel = '扫码继续搜索'
     if (info.operation === 'login') resumeLabel = '继续登录'
   }
   return (
     <>
-      {info.connected && (
+      {(info.connected || info.browserActive) && (
         <button className="text focus-boss" onClick={action('focus')} disabled={updating}>
           <SquareArrowOutUpRight />
-          查看窗口
+          {info.browserActive ? '查看职位页' : '查看窗口'}
         </button>
       )}
       {info.running && info.phase !== 'login' && (
@@ -196,6 +197,7 @@ function TaskControls({ pilot }) {
 
 export function PilotBar({
   pilot,
+  browser,
   resume,
   scope,
   librarySize,
@@ -264,6 +266,7 @@ export function PilotBar({
                       ? '已登录'
                       : '公开搜索'}
             </span>
+            {!history && (!locked || p.reason === 'blank') && <BrowserChoice browser={browser} />}
             {p.total > 0 && ['greet', 'attach'].includes(p.operation) && (
               <small>
                 {p.position} / {p.total}
@@ -284,20 +287,29 @@ export function PilotBar({
             </button>
           )}
           <TaskControls pilot={pilot} />
+          {wait &&
+            !history &&
+            browser.enabled &&
+            p.reason === 'blank' &&
+            ['search', 'login'].includes(p.operation) && (
+              <button className="secondary" disabled={updating} onClick={() => start('search')}>
+                日常浏览器搜岗
+              </button>
+            )}
           {!history && (!locked || (wait && p.reason === 'blank' && p.operation === 'search')) && (
             <button className="text" onClick={pastePage} disabled={updating || !!watch}>
               <ClipboardCheck />
               粘贴整页
             </button>
           )}
-          {!locked && !p.loggedIn && (
+          {!locked && !p.loggedIn && !browser.enabled && (
             <button className="text login-boss" onClick={action('login')} disabled={updating}>
               <ScanLine />
               扫码登录
             </button>
           )}
           {!locked && !history && <ScopeButton scope={scope} disabled={updating} />}
-          {!locked && p.connected && (
+          {!locked && p.connected && !browser.enabled && (
             <button className="secondary sync" onClick={() => start('sync')} disabled={updating}>
               <ClipboardCheck />
               同步当前页
@@ -617,7 +629,8 @@ export function BossConfirm({
           <p className="error">请先完成或结束当前 BOSS 任务。</p>
         ) : !signedIn ? (
           <p className="login-progress" role="status">
-            {pilot.fault || '扫码后会保留本次选择。登录成功后仍需你确认，才会执行操作。'}
+            {pilot.fault ||
+              '打招呼需在专用窗口扫码，日常浏览器的登录状态仅用于搜岗。登录后会保留勾选，仍需你确认。'}
           </p>
         ) : (
           attachments && (
